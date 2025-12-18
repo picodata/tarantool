@@ -127,6 +127,24 @@ g.test_to_date_overflow = function()
     end)
 end
 
+-- gh-11347: the day of the year and a month that does not contain it, with
+-- no day of the month, failed an assertion instead of giving an error.
+g.test_to_date_yday_month_mismatch = function()
+    g.server:exec(function()
+        local cases = {
+            {'07001', '%m%g%j'},
+            {'2025-321 12', '%G-%j %m'},
+            {'2025-091 03', '%Y-%j %m'},
+        }
+        for _, c in ipairs(cases) do
+            local _, err = box.execute([[SELECT TO_DATE(?, ?);]], c)
+            t.assert_equals(err.message, "Failed to execute SQL statement: " ..
+                            ("could not parse '%s' using '%s' format"):format(
+                                c[1], c[2]), c[1])
+        end
+    end)
+end
+
 g.test_to_date_wrong_type = function()
     g.server:exec(function()
         local _, err = box.execute([[SELECT TO_DATE(1, '%Y');]])
