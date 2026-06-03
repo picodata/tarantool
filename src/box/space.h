@@ -205,6 +205,11 @@ struct space {
 	/** This space has foreign key constraints in its format. */
 	bool has_foreign_keys;
 	/**
+	 * This space has functional constraints in its format,
+	 * either at the tuple or field level.
+	 */
+	bool has_func_constraints;
+	/**
 	 * Bitmask of DML types written without an old-tuple
 	 * lookup, see space_update_blind_write_mask(). Used by
 	 * vinyl to choose between a blind write and a

@@ -139,7 +139,13 @@ space_update_blind_write_mask(struct space *space)
 			mask |= (1 << IPROTO_REPLACE);
 			mask |= (1 << IPROTO_DELETE);
 		}
-		if (space->index_count <= 1 && !space->has_foreign_keys)
+		/*
+		 * A blind UPSERT may be applied by dump or compaction
+		 * in a vinyl worker thread, which can't check foreign
+		 * keys or call constraint functions.
+		 */
+		if (space->index_count <= 1 && !space->has_foreign_keys &&
+		    !space->has_func_constraints)
 			mask |= (1 << IPROTO_UPSERT);
 	}
 	space->blind_write_mask = mask;
@@ -161,10 +167,13 @@ space_init_constraints(struct space *space)
 	assert(space->def != NULL);
 	struct tuple_format *format = space->format;
 	bool has_foreign_keys = false;
+	bool has_func_constraints = false;
 	for (size_t j = 0; j < format->constraint_count; j++) {
 		struct tuple_constraint *constr = &format->constraint[j];
 		has_foreign_keys = has_foreign_keys ||
 				   constr->def.type == CONSTR_FKEY;
+		has_func_constraints = has_func_constraints ||
+				       constr->def.type == CONSTR_FUNC;
 		if (constr->check != tuple_constraint_noop_check)
 			continue;
 		if (constr->def.type == CONSTR_FUNC) {
@@ -183,6 +192,8 @@ space_init_constraints(struct space *space)
 			struct tuple_constraint *constr = &field->constraint[j];
 			has_foreign_keys = has_foreign_keys ||
 					   constr->def.type == CONSTR_FKEY;
+			has_func_constraints = has_func_constraints ||
+					       constr->def.type == CONSTR_FUNC;
 			if (constr->check != tuple_constraint_noop_check)
 				continue;
 			if (constr->def.type == CONSTR_FUNC) {
@@ -199,6 +210,7 @@ space_init_constraints(struct space *space)
 		}
 	}
 	space->has_foreign_keys = has_foreign_keys;
+	space->has_func_constraints = has_func_constraints;
 	space_update_blind_write_mask(space);
 	return 0;
 }
