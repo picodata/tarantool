@@ -5930,7 +5930,6 @@ box_init(void)
 	sequence_init();
 	box_raft_init();
 	box_watcher_init();
-	wal_ext_init();
 	/*
 	 * Default built-in events to help users distinguish an event being not
 	 * supported from box.cfg not being called yet.
@@ -5958,7 +5957,6 @@ box_free(void)
 	builtin_events_free();
 	security_free();
 	auth_free();
-	wal_ext_free();
 	box_watcher_free();
 	box_raft_free();
 	sequence_free();

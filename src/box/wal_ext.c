@@ -1,4 +1,4 @@
-#include "box/wal_ext_impl.h"
+#include "box/wal_ext.h"
 #include "stdio.h"
 #include "trivia/util.h"
 #include "tuple.h"
@@ -50,16 +50,6 @@ append_old_and_new_tuple(struct txn_stmt *stmt, struct request *request)
 static struct space_wal_ext new_old_ext = {
 	.process = append_old_and_new_tuple,
 };
-
-void
-wal_ext_init(void)
-{
-}
-
-void
-wal_ext_free(void)
-{
-}
 
 int
 luaT_wal_ext_config_create(struct lua_State *L, int idx,
@@ -142,9 +132,8 @@ space_wal_ext_process_request(struct space_wal_ext *ext, struct txn_stmt *stmt,
 }
 
 struct space_wal_ext *
-space_wal_ext_by_name(const char *space_name)
+wal_ext(void)
 {
-	(void)space_name;
 	if (global_extensions.new_old) {
 		return &new_old_ext;
 	}
