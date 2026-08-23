@@ -1292,21 +1292,31 @@ vinyl_space_len(struct space *space)
 	struct vy_lsm_stat *stat = &lsm->stat;
 	struct vy_stmt_stat mem = vy_lsm_mem_stmt_stat(lsm);
 	uint32_t mask = space->blind_write_mask;
-	/* Triggers and wal_ext force vy_get at runtime. */
-	if (!rlist_empty(&space->on_replace) || space->wal_ext != NULL)
+	/* Triggers force vy_get at runtime. */
+	if (!rlist_empty(&space->on_replace))
 		mask = 0;
 	/*
-	 * Baseline: (inserts - deletes). Exact across the
-	 * whole LSM: last-level surviving keys are INSERTs
-	 * after major compaction (vy_write_iterator converts
-	 * REPLACE/UPSERT -> INSERT when is_last_level), and
-	 * matching INSERT/DELETE pairs on intermediate levels
-	 * cancel out.
+	 * Baseline: (inserts - deletes). Exact for statements
+	 * written read-first: last-level surviving keys are
+	 * INSERTs after major compaction (vy_write_iterator
+	 * converts REPLACE/UPSERT -> INSERT when is_last_level),
+	 * and matching INSERT/DELETE pairs on intermediate levels
+	 * cancel out. Blind statements need the correction below.
 	 */
 	int64_t count = (stat->disk.stmt.inserts -
 			 stat->disk.stmt.deletes) +
 			(mem.inserts - mem.deletes);
-	if (mask == 0)
+	/*
+	 * Count stored UPSERTs whatever the mask says: only a
+	 * blind UPSERT is stored as UPSERT, and it may predate
+	 * the alter or trigger that cleared the bit. If the probe
+	 * has no samples, UPSERTs that overwrote a key are
+	 * overcounted until major compaction.
+	 */
+	int64_t blind = stat->disk.stmt.upserts + mem.upserts;
+	if (mask & (1 << IPROTO_REPLACE))
+		blind += stat->disk.stmt.replaces + mem.replaces;
+	if (mask == 0 && blind == 0)
 		return MAX(count, 0);
 	/*
 	 * Blind writes. REPLACE/UPSERT on blind-write spaces
@@ -1320,11 +1330,6 @@ vinyl_space_len(struct space *space)
 	 * remove anything. Add them back, weighted by the miss
 	 * fraction of the shared probe.
 	 */
-	int64_t blind = 0;
-	if (mask & (1 << IPROTO_REPLACE))
-		blind += stat->disk.stmt.replaces + mem.replaces;
-	if (mask & (1 << IPROTO_UPSERT))
-		blind += stat->disk.stmt.upserts + mem.upserts;
 	int64_t wt = stat->blind.write_hit + stat->blind.write_miss;
 	/*
 	 * With no samples yet or a degenerate bloom (fpr >= 1 means
@@ -1759,16 +1764,26 @@ vy_unique_key_validate(struct vy_lsm *lsm, const char *key,
 }
 
 /**
- * Returns true if the deferred DELETE optimization should be enabled for the
- * given space. It is regulated by a per-space knob, but we also disable it if
- * the space has UPSERT statements, because the deferred DELETE optimization
- * doesn't handle them properly, see vy_write_iterator_deferred_delete().
+ * Return true if a request of the given type writes to the
+ * space without an old tuple lookup.
  */
 static inline bool
-vy_defer_deletes(struct space *space, struct vy_lsm *pk)
+vy_is_blind_write(struct space *space, struct vy_lsm *pk, uint16_t type)
 {
-	return space->def->opts.defer_deletes &&
-		pk->stat.disk.stmt.upserts == 0;
+	return (space->blind_write_mask & (1 << type)) != 0 &&
+	       rlist_empty(&space->on_replace) &&
+	       /*
+		* With secondary keys present, every upsert is
+		* converted to INSERT or REPLACE on entry. However,
+		* the space still may have upserts in its runs if
+		* secondary keys were added over a non-empty space.
+		* In this case we can't defer deletes until we
+		* compact these upserts out: we don't implement
+		* building a deferred delete for an UPSERT key
+		* during compaction.
+		*/
+	       (space->index_count <= 1 ||
+		pk->stat.disk.stmt.upserts == 0);
 }
 
 /**
@@ -1801,18 +1816,12 @@ vy_delete(struct vy_env *env, struct vy_tx *tx, struct txn_stmt *stmt,
 	if (vy_unique_key_validate(lsm, key, part_count))
 		return -1;
 	/*
-	 * There are four cases when we need to get the full tuple
-	 * before deletion.
-	 * - if the space has on_replace triggers and need to pass
-	 *   to them the old tuple.
-	 * - if deletion is done by a secondary index.
-	 * - if the space has a secondary index and deferred DELETES are
-	 *   disabled.
-	 * - CDC is enabled.
+	 * Get the full tuple first unless the delete is blind. A
+	 * delete by a secondary key always resolves the primary
+	 * one.
 	 */
-	if ((space->index_count > 1 && !vy_defer_deletes(space, pk)) ||
-	    lsm->index_id > 0 || !rlist_empty(&space->on_replace) ||
-	    space->wal_ext != NULL) {
+	if (!vy_is_blind_write(space, pk, IPROTO_DELETE) ||
+	    lsm->index_id > 0) {
 		if (vy_get_by_raw_key(lsm, tx, vy_tx_read_view(tx),
 				      key, part_count, &stmt->old_tuple) != 0)
 			return -1;
@@ -2202,8 +2211,7 @@ vy_upsert(struct vy_env *env, struct vy_tx *tx, struct txn_stmt *stmt,
 	if (tuple_validate_raw(pk->mem_format, tuple))
 		return -1;
 
-	if (space->index_count == 1 && rlist_empty(&space->on_replace) &&
-	    !space->has_foreign_keys && space->wal_ext == NULL) {
+	if (vy_is_blind_write(space, pk, IPROTO_UPSERT)) {
 		stmt->is_blind_write = true;
 		return vy_lsm_upsert(tx, pk, tuple, tuple_end, ops, ops_end);
 	}
@@ -2366,18 +2374,7 @@ vy_replace(struct vy_env *env, struct vy_tx *tx, struct txn_stmt *stmt,
 	if (vy_check_is_unique(env, tx, space, stmt->new_tuple,
 			       COLUMN_MASK_FULL) != 0)
 		return -1;
-	/*
-	 * There are three cases when we need to get the full tuple on replace.
-	 * - if the space has on_replace triggers and need to pass
-	 *   to them the old tuple.
-	 * - if the space has a secondary index and deferred DELETES are
-	 *   disabled.
-	 * - if the space has WAL extensions.
-	 */
-	bool is_blind = (space->index_count <= 1 ||
-			 vy_defer_deletes(space, pk)) &&
-			rlist_empty(&space->on_replace) &&
-			space->wal_ext == NULL;
+	bool is_blind = vy_is_blind_write(space, pk, IPROTO_REPLACE);
 	if (!is_blind) {
 		if (vy_get(pk, tx, vy_tx_read_view(tx),
 			   stmt->new_tuple, &stmt->old_tuple) != 0)

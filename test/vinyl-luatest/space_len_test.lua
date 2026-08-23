@@ -24,6 +24,9 @@ g.after_each(function(cg)
         if box.space.test ~= nil then
             box.space.test:drop()
         end
+        if box.space.parent ~= nil then
+            box.space.parent:drop()
+        end
     end)
 end)
 
@@ -1233,5 +1236,148 @@ g.test_upsert_squash_preserves_count = function(cg)
         end)
         t.assert_equals(s:len(), 1, 'len stays 1 across upsert squash')
         t.assert_equals(s:get{1}[2], 2000, 'upserts applied correctly')
+    end)
+end
+
+--
+-- Only a blind UPSERT is stored as UPSERT. When a foreign key
+-- makes UPSERT read-first, the keys created by earlier UPSERTs
+-- must still be counted.
+--
+g.test_blind_upserts_counted_after_foreign_key = function(cg)
+    cg.server:exec(function()
+        local p = box.schema.space.create('parent', {engine = 'vinyl'})
+        p:create_index('pk')
+        for i = 1, 50 do p:replace{i} end
+        local s = box.schema.space.create('test', {engine = 'vinyl'})
+        s:create_index('pk')
+        for i = 1, 50 do s:upsert({i, 0}, {{'+', 2, 1}}) end
+        t.assert_equals(s:len(), 50)
+
+        s:format({{'id', 'unsigned',
+                   foreign_key = {space = 'parent', field = 1}},
+                  {'v', 'unsigned'}})
+        t.assert_equals(s:len(), 50, 'after foreign key')
+    end)
+end
+
+--
+-- Same as above, with a secondary index making UPSERT
+-- read-first. Building the index dumps the primary key, so put
+-- a run at the bottom first: otherwise the dump is last-level
+-- and turns the UPSERTs into INSERTs.
+--
+g.test_blind_upserts_counted_after_secondary_index = function(cg)
+    cg.server:exec(function()
+        local s = box.schema.space.create('test', {engine = 'vinyl'})
+        s:create_index('pk')
+        for i = 101, 110 do s:insert{i, i} end
+        box.snapshot()
+        for i = 1, 50 do s:upsert({i, 0}, {{'+', 2, 1}}) end
+        t.assert_ge(s:len(), 55)
+
+        s:create_index('sk', {parts = {2, 'unsigned'}, unique = false})
+        t.assert_equals(s.index.pk:stat().disk.statement.upserts, 50)
+        -- True value is 60. The probe weights the UPSERTs, and
+        -- bloom false positives may weight them below 1.
+        t.assert_ge(s:len(), 55, 'after secondary index')
+        t.assert_le(s:len(), 60, 'after secondary index')
+    end)
+end
+
+--
+-- Same as above, with an on_replace trigger making UPSERT
+-- read-first.
+--
+g.test_blind_upserts_counted_after_trigger = function(cg)
+    cg.server:exec(function()
+        local s = box.schema.space.create('test', {engine = 'vinyl'})
+        s:create_index('pk')
+        for i = 1, 50 do s:upsert({i, 0}, {{'+', 2, 1}}) end
+        t.assert_equals(s:len(), 50)
+
+        s:on_replace(function() end)
+        t.assert_equals(s:len(), 50, 'after trigger')
+    end)
+end
+
+--
+-- The cost of counting stored UPSERTs whatever the mask says:
+-- only blind writes feed the probe that weights them. Once
+-- UPSERT is read-first, a compaction that leaves the in-memory
+-- UPSERTs alone resets the probe for good, and UPSERTs that
+-- overwrote keys count as new keys until they are compacted.
+--
+g.test_blind_upserts_overcount_after_probe_reset = function(cg)
+    cg.server:exec(function()
+        local s = box.schema.space.create('test', {engine = 'vinyl'})
+        s:create_index('pk', {
+            parts = {1, 'unsigned'},
+            run_count_per_level = 100, -- disables auto-compaction
+        })
+        local K = 100
+
+        -- Bottom: keys 1..K. Interim: keys K+1..2K.
+        for i = 1, K do s:insert{i, i} end
+        box.snapshot()
+        for i = K + 1, 2 * K do s:insert{i, i} end
+        box.snapshot()
+
+        -- Memory: overwrite the bottom keys. The probe sees all
+        -- of them in the bottom bloom, so the count is exact.
+        for i = 1, K do s:upsert({i, 0}, {{'+', 2, 1}}) end
+        t.assert_equals(s:len(), 2 * K)
+        s:on_replace(function() end)
+        t.assert_equals(s:len(), 2 * K, 'after trigger')
+
+        s.index.pk:compact()
+        t.helpers.retrying({timeout = 5}, function()
+            t.assert_ge(s.index.pk:stat().disk.compaction.count, 1)
+        end)
+        t.assert_equals(s:len(), 3 * K, 'overcount after probe reset')
+
+        box.snapshot()
+        s.index.pk:compact()
+        t.helpers.retrying({timeout = 5}, function()
+            t.assert_ge(s.index.pk:stat().disk.compaction.count, 2)
+        end)
+        t.assert_equals(s:len(), 2 * K, 'exact after compaction')
+    end)
+end
+
+--
+-- The probe checks only the bottom bloom, so UPSERTs of keys
+-- from an interim run look like new keys (see
+-- test_probe_upsert_interim_disjoint_mem_overwrites_interim).
+-- Counting stored UPSERTs whatever the mask says keeps this
+-- overcount after UPSERT becomes read-first.
+--
+g.test_blind_upserts_overcount_after_trigger = function(cg)
+    cg.server:exec(function()
+        local s = box.schema.space.create('test', {engine = 'vinyl'})
+        s:create_index('pk', {
+            parts = {1, 'unsigned'},
+            run_count_per_level = 100, -- disables auto-compaction
+        })
+        local K = 100
+
+        -- Bottom: keys 1..K. Interim: keys K+1..2K.
+        for i = 1, K do s:insert{i, i} end
+        box.snapshot()
+        for i = K + 1, 2 * K do s:insert{i, i} end
+        box.snapshot()
+
+        -- Memory: overwrite the interim keys.
+        for i = K + 1, 2 * K do s:upsert({i, 0}, {{'+', 2, 1}}) end
+        s:on_replace(function() end)
+        t.assert_gt(s:len(), 2 * K, 'overcount after trigger')
+        t.assert_le(s:len(), 3 * K, 'bounded overcount')
+
+        box.snapshot()
+        s.index.pk:compact()
+        t.helpers.retrying({timeout = 5}, function()
+            t.assert_ge(s.index.pk:stat().disk.compaction.count, 1)
+        end)
+        t.assert_equals(s:len(), 2 * K, 'exact after compaction')
     end)
 end
