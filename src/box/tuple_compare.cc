@@ -33,6 +33,7 @@
 #include "tuple.h"
 #include "coll/coll.h"
 #include "trivia/util.h" /* NOINLINE */
+#include "bit/bit.h"
 #include <math.h>
 #include "mp_decimal.h"
 #include "mp_extension_types.h"
@@ -411,17 +412,49 @@ mp_compare_uuid(const char *field_a, const char *field_b)
 	return memcmp(field_a + 2, field_b + 2, UUID_PACKED_LEN);
 }
 
+/**
+ * Read the epoch and nsec of a datetime from the MP_EXT payload @a data
+ * of @a len bytes in place, without datetime_unpack() and its
+ * validation: the values in an index were validated on insert.
+ */
+static inline void
+datetime_payload_epoch_nsec(const char *data, uint32_t len, int64_t *epoch,
+			    int32_t *nsec)
+{
+	/*
+	 * datetime_pack() stores the seconds as int64_t, then the tail of
+	 * struct datetime from nsec, so nsec is right after the seconds.
+	 */
+	static_assert(offsetof(struct datetime, nsec) == sizeof(int64_t),
+		      "nsec must be the first field after the epoch");
+	assert(len == sizeof(int64_t) || len == sizeof(struct datetime));
+	*epoch = load_u64(data);
+	*nsec = len > sizeof(int64_t) ? load_u32(data + sizeof(int64_t)) : 0;
+}
+
+/** Read the epoch and nsec of a packed datetime in place. */
+static inline void
+mp_datetime_epoch_nsec(const char *data, int64_t *epoch, int32_t *nsec)
+{
+	int8_t type;
+	uint32_t len = mp_decode_extl(&data, &type);
+	assert(type == MP_DATETIME);
+	(void)type;
+	datetime_payload_epoch_nsec(data, len, epoch, nsec);
+}
+
 static int
 mp_compare_datetime(const char *lhs, const char *rhs)
 {
-	struct datetime lhs_dt, rhs_dt;
-	struct datetime *ret;
-	ret = mp_decode_datetime(&lhs, &lhs_dt);
-	assert(ret != NULL);
-	ret = mp_decode_datetime(&rhs, &rhs_dt);
-	assert(ret != NULL);
-	(void)ret;
-	return datetime_compare(&lhs_dt, &rhs_dt);
+	int64_t lhs_epoch, rhs_epoch;
+	int32_t lhs_nsec, rhs_nsec;
+	mp_datetime_epoch_nsec(lhs, &lhs_epoch, &lhs_nsec);
+	mp_datetime_epoch_nsec(rhs, &rhs_epoch, &rhs_nsec);
+	/* The order of datetime_compare(). */
+	int r = COMPARE_RESULT(lhs_epoch, rhs_epoch);
+	if (r != 0)
+		return r;
+	return COMPARE_RESULT(lhs_nsec, rhs_nsec);
 }
 
 /**
@@ -1849,15 +1882,14 @@ hint_uuid_raw(const char *data)
 	return hint_create(MP_CLASS_UUID, val);
 }
 
+/**
+ * Hint of a datetime with @a secs since the epoch and @a nsec: use at most
+ * HINT_VALUE_SECS_BITS of the seconds, and the most significant
+ * HINT_VALUE_NSEC_BITS of the nanoseconds.
+ */
 static inline hint_t
-hint_datetime(struct datetime *date)
+hint_datetime(int64_t secs, int32_t nsec)
 {
-	/*
-	 * Use at most HINT_VALUE_SECS_BITS from datetime
-	 * seconds field as a hint value, and at MSB part
-	 * of HINT_VALUE_NSEC_BITS from nanoseconds.
-	 */
-	int64_t secs = date->epoch;
 	uint64_t val;
 	if (secs < HINT_VALUE_SECS_MIN) {
 		val = 0;
@@ -1867,7 +1899,7 @@ hint_datetime(struct datetime *date)
 	} else {
 		val = (uint64_t)(secs - HINT_VALUE_SECS_MIN) <<
 		      HINT_VALUE_NSEC_BITS;
-		val |= (date->nsec >> HINT_VALUE_NSEC_SHIFT) &
+		val |= (nsec >> HINT_VALUE_NSEC_SHIFT) &
 			HINT_VALUE_NSEC_MAX;
 	}
 	return hint_create(MP_CLASS_DATETIME, val);
@@ -2001,11 +2033,10 @@ static inline hint_t
 field_hint_datetime(const char *field)
 {
 	assert(mp_typeof(*field) == MP_EXT);
-	int8_t ext_type;
-	uint32_t len = mp_decode_extl(&field, &ext_type);
-	assert(ext_type == MP_DATETIME);
-	struct datetime date;
-	return hint_datetime(datetime_unpack(&field, len, &date));
+	int64_t epoch;
+	int32_t nsec;
+	mp_datetime_epoch_nsec(field, &epoch, &nsec);
+	return hint_datetime(epoch, nsec);
 }
 
 static inline hint_t
@@ -2061,8 +2092,10 @@ field_hint_scalar(const char *field, struct coll *coll)
 			return hint_uuid_raw(field);
 		case MP_DATETIME:
 		{
-			struct datetime date;
-			return hint_datetime(datetime_unpack(&field, len, &date));
+			int64_t epoch;
+			int32_t nsec;
+			datetime_payload_epoch_nsec(field, len, &epoch, &nsec);
+			return hint_datetime(epoch, nsec);
 		}
 		default:
 			unreachable();
