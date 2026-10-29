@@ -193,3 +193,105 @@ s:select()
 s:drop()
 ---
 ...
+-- Test that hints do not violate the order of datetime fields:
+-- by epoch, then by nsec, for the packed forms with and without
+-- the nsec/tzoffset/tzindex tail. The timezone is not a part of
+-- the key.
+datetime = require('datetime')
+---
+...
+s = box.schema.space.create('test', {engine = engine})
+---
+...
+i1 = s:create_index('i1', {parts = {1, 'datetime'}})
+---
+...
+values = {                                                         \
+    datetime.new{year = 9999, month = 12, day = 31, nsec = 999999999}, \
+    datetime.new{year = 2026, month = 1, day = 1, sec = 1,         \
+                 tz = 'Europe/Moscow'},                            \
+    datetime.new{year = 2026, month = 1, day = 1, sec = 1},        \
+    datetime.new{year = 2026, month = 1, day = 1, nsec = 500},     \
+    datetime.new{year = 2026, month = 1, day = 1},                 \
+    datetime.new{year = 2026, month = 1, day = 1, tzoffset = 180}, \
+    datetime.new{year = 1970, month = 1, day = 1, nsec = 1},       \
+    datetime.new{year = 1970, month = 1, day = 1},                 \
+    datetime.new{year = 1969, month = 12, day = 31, hour = 23,     \
+                 min = 59, sec = 59, nsec = 999999999},            \
+    datetime.new{year = 1960, month = 1, day = 1, nsec = 1},       \
+    datetime.new{year = 1960, month = 1, day = 1},                 \
+}
+---
+...
+for _, v in ipairs(values) do s:insert({v}) end
+---
+...
+-- Make vinyl read the values from a run.
+box.snapshot()
+---
+- ok
+...
+s:select()
+---
+- - ['1960-01-01T00:00:00Z']
+  - ['1960-01-01T00:00:00.000000001Z']
+  - ['1969-12-31T23:59:59.999999999Z']
+  - ['1970-01-01T00:00:00Z']
+  - ['1970-01-01T00:00:00.000000001Z']
+  - ['2026-01-01T00:00:00+0300']
+  - ['2026-01-01T00:00:01 Europe/Moscow']
+  - ['2026-01-01T00:00:00Z']
+  - ['2026-01-01T00:00:00.000000500Z']
+  - ['2026-01-01T00:00:01Z']
+  - ['9999-12-31T00:00:00.999999999Z']
+...
+s:select({}, {iterator = 'REQ'})
+---
+- - ['9999-12-31T00:00:00.999999999Z']
+  - ['2026-01-01T00:00:01Z']
+  - ['2026-01-01T00:00:00.000000500Z']
+  - ['2026-01-01T00:00:00Z']
+  - ['2026-01-01T00:00:01 Europe/Moscow']
+  - ['2026-01-01T00:00:00+0300']
+  - ['1970-01-01T00:00:00.000000001Z']
+  - ['1970-01-01T00:00:00Z']
+  - ['1969-12-31T23:59:59.999999999Z']
+  - ['1960-01-01T00:00:00.000000001Z']
+  - ['1960-01-01T00:00:00Z']
+...
+counts = {}
+---
+...
+for _, t in s:pairs() do table.insert(counts, s:count({t[1]}, {iterator = 'LT'})) end
+---
+...
+counts
+---
+- - 0
+  - 1
+  - 2
+  - 3
+  - 4
+  - 5
+  - 6
+  - 7
+  - 8
+  - 9
+  - 10
+...
+-- The same instant in another timezone is the same key.
+same = datetime.new{year = 2026, month = 1, day = 1, hour = 3, tzoffset = 180}
+---
+...
+s:get({same})
+---
+- ['2026-01-01T00:00:00Z']
+...
+s:insert({same})
+---
+- error: Duplicate key exists in unique index "i1" in space "test" with old tuple
+    - [2026-01-01T00:00:00Z] and new tuple - [2026-01-01T03:00:00+0300]
+...
+s:drop()
+---
+...

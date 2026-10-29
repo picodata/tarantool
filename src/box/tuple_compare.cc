@@ -40,6 +40,17 @@
 #include "mp_datetime.h"
 #include "mp_json.h"
 
+/**
+ * Check that a hint compare result @a hint_rc, which is not 0, gives the
+ * same order as the compare without hints @a rc. Vinyl writes a run in
+ * the order of hints and searches its page index without hints.
+ */
+MAYBE_UNUSED static inline bool
+hint_cmp_is_consistent(int hint_rc, int rc)
+{
+	return hint_rc < 0 ? rc < 0 : rc > 0;
+}
+
 /* {{{ tuple_compare */
 
 /*
@@ -624,8 +635,11 @@ tuple_compare_slowpath(struct tuple *tuple_a, hint_t tuple_a_hint,
 	assert(!is_multikey || (tuple_a_hint != HINT_NONE &&
 		tuple_b_hint != HINT_NONE));
 	int rc = 0;
-	if (!is_multikey && (rc = hint_cmp(tuple_a_hint, tuple_b_hint)) != 0)
+	if (!is_multikey && (rc = hint_cmp(tuple_a_hint, tuple_b_hint)) != 0) {
+		assert(hint_cmp_is_consistent(rc, key_def->tuple_compare(
+			tuple_a, HINT_NONE, tuple_b, HINT_NONE, key_def)));
 		return rc;
+	}
 	struct key_part *part = key_def->parts;
 	const char *tuple_a_raw = tuple_data(tuple_a);
 	const char *tuple_b_raw = tuple_data(tuple_b);
@@ -792,8 +806,13 @@ tuple_compare_with_key_slowpath(struct tuple *tuple, hint_t tuple_hint,
 	assert(!is_multikey || (tuple_hint != HINT_NONE &&
 		key_hint == HINT_NONE));
 	int rc = 0;
-	if (!is_multikey && (rc = hint_cmp(tuple_hint, key_hint)) != 0)
+	if (!is_multikey && (rc = hint_cmp(tuple_hint, key_hint)) != 0) {
+		assert(hint_cmp_is_consistent(
+			rc, key_def->tuple_compare_with_key(
+				tuple, HINT_NONE, key, part_count,
+				HINT_NONE, key_def)));
 		return rc;
+	}
 	struct key_part *part = key_def->parts;
 	struct tuple_format *format = tuple_format(tuple);
 	const char *tuple_raw = tuple_data(tuple);
@@ -968,8 +987,13 @@ tuple_compare_with_key_sequential(struct tuple *tuple, hint_t tuple_hint,
 	assert(is_nullable == key_def->is_nullable);
 	assert(has_optional_parts == key_def->has_optional_parts);
 	int rc = hint_cmp(tuple_hint, key_hint);
-	if (rc != 0)
+	if (rc != 0) {
+		assert(hint_cmp_is_consistent(
+			rc, key_def->tuple_compare_with_key(
+				tuple, HINT_NONE, key, part_count,
+				HINT_NONE, key_def)));
 		return rc;
+	}
 	const char *tuple_key = tuple_data(tuple);
 	uint32_t field_count = mp_decode_array(&tuple_key);
 	uint32_t cmp_part_count;
@@ -1005,8 +1029,13 @@ key_compare(const char *key_a, uint32_t part_count_a, hint_t key_a_hint,
 	    struct key_def *key_def)
 {
 	int rc = hint_cmp(key_a_hint, key_b_hint);
-	if (rc != 0)
+	if (rc != 0) {
+		assert(hint_cmp_is_consistent(
+			rc, key_compare(key_a, part_count_a, HINT_NONE,
+					key_b, part_count_b, HINT_NONE,
+					key_def)));
 		return rc;
+	}
 	assert(part_count_a <= key_def->part_count);
 	assert(part_count_b <= key_def->part_count);
 	uint32_t part_count = MIN(part_count_a, part_count_b);
@@ -1038,8 +1067,11 @@ tuple_compare_sequential(struct tuple *tuple_a, hint_t tuple_a_hint,
 	assert(key_def_is_sequential(key_def));
 	assert(is_nullable == key_def->is_nullable);
 	int rc = hint_cmp(tuple_a_hint, tuple_b_hint);
-	if (rc != 0)
+	if (rc != 0) {
+		assert(hint_cmp_is_consistent(rc, key_def->tuple_compare(
+			tuple_a, HINT_NONE, tuple_b, HINT_NONE, key_def)));
 		return rc;
+	}
 	const char *key_a = tuple_data(tuple_a);
 	uint32_t fc_a = mp_decode_array(&key_a);
 	const char *key_b = tuple_data(tuple_b);
@@ -1217,11 +1249,16 @@ struct TupleCompare
 {
 	static int compare(struct tuple *tuple_a, hint_t tuple_a_hint,
 			   struct tuple *tuple_b, hint_t tuple_b_hint,
-			   struct key_def *)
+			   struct key_def *key_def)
 	{
+		(void)key_def;
 		int rc = hint_cmp(tuple_a_hint, tuple_b_hint);
-		if (rc != 0)
+		if (rc != 0) {
+			assert(hint_cmp_is_consistent(
+				rc, compare(tuple_a, HINT_NONE, tuple_b,
+					    HINT_NONE, key_def)));
 			return rc;
+		}
 		struct tuple_format *format_a = tuple_format(tuple_a);
 		struct tuple_format *format_b = tuple_format(tuple_b);
 		const char *field_a, *field_b;
@@ -1239,11 +1276,16 @@ template <int TYPE, int ...MORE_TYPES>
 struct TupleCompare<0, TYPE, MORE_TYPES...> {
 	static int compare(struct tuple *tuple_a, hint_t tuple_a_hint,
 			   struct tuple *tuple_b, hint_t tuple_b_hint,
-			   struct key_def *)
+			   struct key_def *key_def)
 	{
+		(void)key_def;
 		int rc = hint_cmp(tuple_a_hint, tuple_b_hint);
-		if (rc != 0)
+		if (rc != 0) {
+			assert(hint_cmp_is_consistent(
+				rc, compare(tuple_a, HINT_NONE, tuple_b,
+					    HINT_NONE, key_def)));
 			return rc;
+		}
 		struct tuple_format *format_a = tuple_format(tuple_a);
 		struct tuple_format *format_b = tuple_format(tuple_b);
 		const char *field_a = tuple_data(tuple_a);
@@ -1407,8 +1449,12 @@ struct TupleCompareWithKey
 		if (part_count == 0)
 			return 0;
 		int rc = hint_cmp(tuple_hint, key_hint);
-		if (rc != 0)
+		if (rc != 0) {
+			assert(hint_cmp_is_consistent(
+				rc, compare(tuple, HINT_NONE, key, part_count,
+					    HINT_NONE, key_def)));
 			return rc;
+		}
 		struct tuple_format *format = tuple_format(tuple);
 		const char *field = tuple_field_raw(format, tuple_data(tuple),
 						    tuple_field_map(tuple),
@@ -1430,8 +1476,12 @@ struct TupleCompareWithKey<0, 0, TYPE, MORE_TYPES...>
 		if (part_count == 0)
 			return 0;
 		int rc = hint_cmp(tuple_hint, key_hint);
-		if (rc != 0)
+		if (rc != 0) {
+			assert(hint_cmp_is_consistent(
+				rc, compare(tuple, HINT_NONE, key, part_count,
+					    HINT_NONE, key_def)));
 			return rc;
+		}
 		struct tuple_format *format = tuple_format(tuple);
 		const char *field = tuple_data(tuple);
 		mp_decode_array(&field);
@@ -1694,7 +1744,8 @@ func_index_compare_with_key(struct tuple *tuple, hint_t tuple_hint,
  * We need to squeeze 64 bits of seconds and 32 bits of nanoseconds
  * into 60 bits of hint value. The idea is to represent wide enough
  * years range, and leave the rest of bits occupied from nanoseconds part:
- * - 36 bits is enough for time range of [-208-05-13..6325-04-08]
+ * - 36 bits of signed seconds hold the time range
+ *   [0881-03-07T20:13:52Z..3058-10-26T03:46:07Z]
  * - for nanoseconds there is left 24 bits, which are MSB part of
  *   32-bit value
  */
@@ -1807,23 +1858,15 @@ hint_datetime(struct datetime *date)
 	 * of HINT_VALUE_NSEC_BITS from nanoseconds.
 	 */
 	int64_t secs = date->epoch;
-	/*
-	 * Both overflow and underflow
-	 */
-	bool is_overflow = false;
 	uint64_t val;
 	if (secs < HINT_VALUE_SECS_MIN) {
-		is_overflow = true;
 		val = 0;
+	} else if (secs > HINT_VALUE_SECS_MAX) {
+		/* Not less than the hint of any datetime in the range. */
+		val = HINT_VALUE_MAX;
 	} else {
-		val = secs - HINT_VALUE_SECS_MIN;
-	}
-	if (val > HINT_VALUE_SECS_MAX) {
-		is_overflow = true;
-		val = HINT_VALUE_SECS_MAX;
-	}
-	val <<= HINT_VALUE_NSEC_BITS;
-	if (is_overflow == false) {
+		val = (uint64_t)(secs - HINT_VALUE_SECS_MIN) <<
+		      HINT_VALUE_NSEC_BITS;
 		val |= (date->nsec >> HINT_VALUE_NSEC_SHIFT) &
 			HINT_VALUE_NSEC_MAX;
 	}
