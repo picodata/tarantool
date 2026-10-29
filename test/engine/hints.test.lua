@@ -60,3 +60,39 @@ s:insert({44.44})
 s:insert({"Hello world"})
 s:select()
 s:drop()
+
+-- Test that hints do not violate the order of datetime fields:
+-- by epoch, then by nsec, for the packed forms with and without
+-- the nsec/tzoffset/tzindex tail. The timezone is not a part of
+-- the key.
+datetime = require('datetime')
+s = box.schema.space.create('test', {engine = engine})
+i1 = s:create_index('i1', {parts = {1, 'datetime'}})
+values = {                                                         \
+    datetime.new{year = 9999, month = 12, day = 31, nsec = 999999999}, \
+    datetime.new{year = 2026, month = 1, day = 1, sec = 1,         \
+                 tz = 'Europe/Moscow'},                            \
+    datetime.new{year = 2026, month = 1, day = 1, sec = 1},        \
+    datetime.new{year = 2026, month = 1, day = 1, nsec = 500},     \
+    datetime.new{year = 2026, month = 1, day = 1},                 \
+    datetime.new{year = 2026, month = 1, day = 1, tzoffset = 180}, \
+    datetime.new{year = 1970, month = 1, day = 1, nsec = 1},       \
+    datetime.new{year = 1970, month = 1, day = 1},                 \
+    datetime.new{year = 1969, month = 12, day = 31, hour = 23,     \
+                 min = 59, sec = 59, nsec = 999999999},            \
+    datetime.new{year = 1960, month = 1, day = 1, nsec = 1},       \
+    datetime.new{year = 1960, month = 1, day = 1},                 \
+}
+for _, v in ipairs(values) do s:insert({v}) end
+-- Make vinyl read the values from a run.
+box.snapshot()
+s:select()
+s:select({}, {iterator = 'REQ'})
+counts = {}
+for _, t in s:pairs() do table.insert(counts, s:count({t[1]}, {iterator = 'LT'})) end
+counts
+-- The same instant in another timezone is the same key.
+same = datetime.new{year = 2026, month = 1, day = 1, hour = 3, tzoffset = 180}
+s:get({same})
+s:insert({same})
+s:drop()

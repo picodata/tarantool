@@ -68,3 +68,41 @@ g.test_lcp_datetime_min_key = function(cg)
         end
     end)
 end
+
+-- A run is written in the order of hints, and the page index is searched
+-- without hints. If a datetime hint gives another order than the compare
+-- of the values, compaction finds the wrong pages and loses the rows.
+g.test_lcp_datetime_hint_order = function(cg)
+    cg.server:exec(function()
+        local datetime = require('datetime')
+
+        local s = box.schema.space.create('t2', { engine = 'vinyl' })
+        s:create_index('pk', {
+            parts = { { 1, 'datetime' } },
+            page_size = 1024,
+        })
+        local count = 300
+        for i = 1, count do
+            s:insert({ datetime.new { timestamp = 1767225600 + i },
+                       string.rep('x', 100) })
+        end
+        s:insert({ datetime.new { timestamp = -1000000 } })
+        s:insert({ datetime.new { year = 1969, month = 12, day = 31,
+                                  hour = 23, min = 59, sec = 59,
+                                  nsec = 999999999 } })
+        box.snapshot()
+        -- Overlap the first run, else compaction skips the runs.
+        s:insert({ datetime.new { timestamp = 1767225600 + count / 2,
+                                  nsec = 500 } })
+        box.snapshot()
+        s.index.pk:compact()
+        t.helpers.retrying({}, function()
+            t.assert_ge(s.index.pk:stat().disk.compaction.count, 1)
+            t.assert_equals(box.stat.vinyl().scheduler.tasks_inprogress, 0)
+        end)
+        t.assert_equals(s.index.pk:stat().disk.rows, count + 3)
+        t.assert_equals(s:count(), count + 3)
+        t.assert_equals(#s:select(), count + 3)
+        s:drop()
+    end)
+end

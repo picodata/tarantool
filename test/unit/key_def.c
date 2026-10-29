@@ -2,9 +2,11 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "datetime.h"
 #include "fiber.h"
 #include "key_def.h"
 #include "memory.h"
+#include "mp_datetime.h"
 #include "msgpuck.h"
 #include "small/region.h"
 #include "trivia/util.h"
@@ -481,10 +483,131 @@ test_key_def_find_by_fieldno(void)
 	check_plan();
 }
 
+/** Returns the hint of a key of one datetime part. */
+static hint_t
+test_datetime_hint_of(const struct datetime *date, struct key_def *key_def)
+{
+	char key[32];
+	fail_if(mp_sizeof_datetime(date) > sizeof(key));
+	mp_encode_datetime(key, date);
+	return key_hint(key, 1, key_def);
+}
+
+/**
+ * Checks that the hint of a datetime key grows with the key: the compare
+ * of two keys with different hints does not look at the keys.
+ */
+static void
+test_datetime_hint(void)
+{
+	/* Sorted, neighbors differ by more than the precision of a hint. */
+	const char *dates[] = {
+		"1960-01-01T00:00:00Z",
+		"1969-12-31T23:59:59Z",
+		"1969-12-31T23:59:59.999999999Z",
+		"1970-01-01T00:00:00Z",
+		"1970-01-01T00:00:01Z",
+		"2026-01-01T00:00:00Z",
+		"2026-01-01T00:00:00.000001Z",
+		"2026-03-15T10:20:30Z",
+		"2027-03-15T10:20:30Z",
+		"2027-04-15T10:20:30Z",
+		"2027-04-16T10:20:30Z",
+		"2027-04-16T11:20:30Z",
+		"2027-04-16T11:21:30Z",
+		"2027-04-16T11:21:31Z",
+		"2027-04-16T11:21:31.001Z",
+		"9999-12-31T23:59:59Z",
+	};
+	int count = lengthof(dates);
+	plan(count - 1);
+	header();
+
+	struct key_def *key_def = test_key_def_new("[{%s%u%s%s}]",
+						   "field", 0,
+						   "type", "datetime");
+	hint_t hints[lengthof(dates)];
+	for (int i = 0; i < count; i++) {
+		struct datetime date;
+		size_t len = strlen(dates[i]);
+		fail_if(datetime_parse_full(&date, dates[i], len) !=
+			(ssize_t)len);
+		hints[i] = test_datetime_hint_of(&date, key_def);
+	}
+	for (int i = 1; i < count; i++) {
+		ok(hints[i - 1] < hints[i], "hint(%s) %#llx < hint(%s) %#llx",
+		   dates[i - 1], (unsigned long long)hints[i - 1],
+		   dates[i], (unsigned long long)hints[i]);
+	}
+	key_def_delete(key_def);
+
+	footer();
+	check_plan();
+}
+
+/**
+ * Checks the hints at the ends of the range of seconds that a hint holds,
+ * [-2^35, 2^35 - 1]: from 0881-03-07T20:13:52Z to 3058-10-26T03:46:07Z.
+ * All dates below the range share one hint, all dates above it share
+ * another one, and the hint grows inside the range.
+ */
+static void
+test_datetime_hint_bounds(void)
+{
+	/* Sorted. If `same` is set, the hint equals the previous one. */
+	const struct {
+		const char *str;
+		bool same;
+	} dates[] = {
+		{"0881-03-07T19:57:12.999999999Z", false},
+		{"0881-03-07T20:13:51Z", true},
+		{"0881-03-07T20:13:51.999999999Z", true},
+		{"0881-03-07T20:13:52Z", true},
+		/* The hint does not hold the low 8 bits of the nanoseconds. */
+		{"0881-03-07T20:13:52.000000255Z", true},
+		{"0881-03-07T20:13:52.000000256Z", false},
+		{"0881-03-07T20:13:53Z", false},
+		{"1969-12-31T23:59:59.999999999Z", false},
+		{"1970-01-01T00:00:00Z", false},
+		{"3058-10-26T03:46:07Z", false},
+		{"3058-10-26T03:46:07.999999999Z", false},
+		{"3058-10-26T03:46:08Z", false},
+		{"3058-10-26T03:46:08.999999999Z", true},
+		{"3058-10-26T04:02:48Z", true},
+	};
+	int count = lengthof(dates);
+	plan(count - 1);
+	header();
+
+	struct key_def *key_def = test_key_def_new("[{%s%u%s%s}]",
+						   "field", 0,
+						   "type", "datetime");
+	hint_t hints[lengthof(dates)];
+	for (int i = 0; i < count; i++) {
+		struct datetime date;
+		size_t len = strlen(dates[i].str);
+		fail_if(datetime_parse_full(&date, dates[i].str, len) !=
+			(ssize_t)len);
+		hints[i] = test_datetime_hint_of(&date, key_def);
+	}
+	for (int i = 1; i < count; i++) {
+		bool same = dates[i].same;
+		ok(same ? hints[i - 1] == hints[i] : hints[i - 1] < hints[i],
+		   "hint(%s) %#llx %s hint(%s) %#llx",
+		   dates[i - 1].str, (unsigned long long)hints[i - 1],
+		   same ? "=" : "<",
+		   dates[i].str, (unsigned long long)hints[i]);
+	}
+	key_def_delete(key_def);
+
+	footer();
+	check_plan();
+}
+
 static int
 test_main(void)
 {
-	plan(5);
+	plan(7);
 	header();
 
 	test_func_compare();
@@ -492,6 +615,8 @@ test_main(void)
 	test_tuple_extract_key_raw_slowpath_nullable();
 	test_tuple_validate_key_parts_raw();
 	test_key_def_find_by_fieldno();
+	test_datetime_hint();
+	test_datetime_hint_bounds();
 
 	footer();
 	return check_plan();
