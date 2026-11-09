@@ -15,6 +15,7 @@ base64_encode
 box_access_check_ddl
 box_access_check_space
 box_auth_data_prepare
+box_check_txn
 base64_encode_bufsize
 box_dd_version_id
 box_decimal_abs
@@ -138,6 +139,8 @@ box_space_on_replace
 box_trigger_add
 box_trigger_clear
 box_trigger_create
+box_trigger_delete
+box_trigger_new
 box_truncate
 box_tuple_bsize
 box_tuple_check_size

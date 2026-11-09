@@ -55,6 +55,55 @@ box_trigger_clear(struct trigger *trigger)
 	trigger_clear(trigger);
 }
 
+/** A trigger that calls functions of a module with its data. */
+struct box_trigger {
+	/** Must be first: box_trigger_add() and box_trigger_clear() take it. */
+	struct trigger base;
+	/** Called with base.data as the data. */
+	box_trigger_run_f run;
+	/** Called with base.data. Can be NULL. */
+	box_trigger_destroy_f destroy;
+};
+
+static int
+box_trigger_run_adapter(struct trigger *trigger, void *event)
+{
+	struct box_trigger *t = (struct box_trigger *)trigger;
+	return t->run(trigger->data, event);
+}
+
+/**
+ * Called when the list of the trigger is destroyed, or from
+ * box_trigger_delete(). Calls destroy and frees the trigger.
+ */
+static void
+box_trigger_destroy_adapter(struct trigger *trigger)
+{
+	struct box_trigger *t = (struct box_trigger *)trigger;
+	if (t->destroy != NULL)
+		t->destroy(trigger->data);
+	free(t);
+}
+
+box_trigger_t *
+box_trigger_new(box_trigger_run_f run, box_trigger_destroy_f destroy,
+		void *data)
+{
+	struct box_trigger *t = xmalloc(sizeof(*t));
+	trigger_create(&t->base, box_trigger_run_adapter, data,
+		       box_trigger_destroy_adapter);
+	t->run = run;
+	t->destroy = destroy;
+	return t;
+}
+
+void
+box_trigger_delete(box_trigger_t *t)
+{
+	trigger_clear(&t->base);
+	box_trigger_destroy_adapter(&t->base);
+}
+
 /* }}} Generic trigger primitives */
 
 /* {{{ Space trigger lists */
@@ -94,6 +143,29 @@ box_txn_on_wal_write(struct txn *txn)
 {
 	txn_init_triggers(txn);
 	return &txn->on_wal_write;
+}
+
+struct txn *
+box_check_txn(void)
+{
+	struct txn *txn = in_txn();
+	if (txn == NULL) {
+		diag_set(ClientError, ER_NO_TRANSACTION);
+		return NULL;
+	}
+	/*
+	 * An abort by a conflict, a yield or a timeout: report its
+	 * reason. A plain rollback sets no flag and is reported below.
+	 */
+	if (txn_flags_to_error_code(txn) != ER_UNKNOWN &&
+	    txn_check_can_continue(txn) != 0)
+		return NULL;
+	if (txn->status != TXN_INPROGRESS && txn->status != TXN_IN_READ_VIEW) {
+		diag_set(ClientError, ER_ILLEGAL_PARAMS,
+			 "transaction is being committed or has ended");
+		return NULL;
+	}
+	return txn;
 }
 
 /* }}} Transaction trigger lists */

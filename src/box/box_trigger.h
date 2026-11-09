@@ -82,6 +82,41 @@ box_trigger_clear(struct trigger *trigger);
 
 /* }}} Generic trigger primitives */
 
+/* {{{ Opaque triggers */
+
+/** An opaque trigger. It starts with struct trigger. */
+typedef struct box_trigger box_trigger_t;
+
+/** Called with the data given to box_trigger_new(). */
+typedef int
+(*box_trigger_run_f)(void *data, void *event);
+/** Called with the data given to box_trigger_new(). */
+typedef void
+(*box_trigger_destroy_f)(void *data);
+
+/**
+ * Allocate a trigger that calls run(data, event). The trigger is freed
+ * when its list is destroyed or on box_trigger_delete(), whichever comes
+ * first. Right before that, it calls destroy(data) if destroy is not
+ * NULL. After that, the pointer is not valid. The result can be given to
+ * box_trigger_add() and box_trigger_clear() as a struct trigger. Never
+ * returns NULL.
+ */
+API_EXPORT box_trigger_t *
+box_trigger_new(box_trigger_run_f run, box_trigger_destroy_f destroy,
+		void *data);
+
+/**
+ * Remove the trigger from its list if it is in one, call destroy and
+ * free the trigger. It can be called from run of this trigger or of
+ * another trigger. Do not call it after destroy of this trigger was
+ * called, or from that destroy: the trigger is then freed.
+ */
+API_EXPORT void
+box_trigger_delete(box_trigger_t *t);
+
+/* }}} Opaque triggers */
+
 /* {{{ Space trigger lists */
 
 /**
@@ -120,6 +155,15 @@ box_txn_on_rollback(struct txn *txn);
 /** Return the transaction's on_wal_write trigger list. */
 API_EXPORT struct rlist *
 box_txn_on_wal_write(struct txn *txn);
+
+/**
+ * Returns the current transaction if it can still take statements and
+ * triggers. Otherwise returns NULL with diag set: there is no transaction, it
+ * is aborted, or being committed or has ended (for example, in
+ * its own on_commit trigger).
+ */
+API_EXPORT struct txn *
+box_check_txn(void);
 
 /* }}} Transaction trigger lists */
 

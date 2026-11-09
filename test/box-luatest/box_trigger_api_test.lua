@@ -262,3 +262,272 @@ g.test_space_id_on_rollback_after_create = function(cg)
         })
     end)
 end
+
+-- box_trigger_new() and box_trigger_delete() let a module use triggers
+-- without the layout of struct trigger. box_check_txn() gives
+-- the transaction to add transaction triggers to. The trigger lists have
+-- no Lua surface, so the API is driven through FFI.
+local gn = t.group('box_trigger_new')
+
+gn.before_all(function(cg)
+    cg.server = server:new()
+    cg.server:start()
+    cg.server:exec(function()
+        local ffi = require('ffi')
+        ffi.cdef([[
+            typedef struct box_trigger box_trigger_t;
+            typedef int (*box_trigger_run_f)(void *data, void *event);
+            typedef void (*box_trigger_destroy_f)(void *data);
+            box_trigger_t *box_trigger_new(box_trigger_run_f run,
+                                           box_trigger_destroy_f destroy,
+                                           void *data);
+            void box_trigger_delete(box_trigger_t *t);
+            struct txn *box_check_txn(void);
+            struct rlist *box_txn_on_commit(struct txn *txn);
+            struct space *space_by_id(uint32_t id);
+            struct rlist *box_space_on_replace(struct space *space);
+            void box_trigger_add(struct rlist *list, struct trigger *trigger);
+        ]])
+        local C = ffi.C
+
+        -- The calls of run and destroy, in order. Each trigger gets its
+        -- number as the data pointer.
+        local calls = {}
+        local function number(data)
+            return tonumber(ffi.cast('intptr_t', data))
+        end
+        -- The callbacks are called from C after this function returns,
+        -- so they must stay alive.
+        -- Code that a test runs inside run of trigger n:
+        -- on_run[n] = function() ... end. The tests use it to delete
+        -- triggers while a trigger runs. The 'after' entry in the calls
+        -- shows that run continued and returned after that code.
+        local on_run = {}
+        local run = ffi.cast('box_trigger_run_f', function(data, event)
+            local n = number(data)
+            table.insert(calls, {'run', n, event ~= nil})
+            if on_run[n] ~= nil then
+                on_run[n]()
+                table.insert(calls, {'after', n})
+            end
+            return 0
+        end)
+        local destroy = ffi.cast('box_trigger_destroy_f', function(data)
+            table.insert(calls, {'destroy', number(data)})
+        end)
+        rawset(_G, 'trigger_new_keepalive', {run, destroy})
+        rawset(_G, 'trigger_on_run', on_run)
+
+        rawset(_G, 'trigger_new', function(n)
+            return C.box_trigger_new(run, destroy, ffi.cast('void *', n))
+        end)
+        rawset(_G, 'trigger_add_on_commit', function(trg)
+            local txn = C.box_check_txn()
+            assert(txn ~= nil)
+            C.box_trigger_add(C.box_txn_on_commit(txn),
+                              ffi.cast('struct trigger *', trg))
+        end)
+        rawset(_G, 'trigger_add_on_replace', function(space, trg)
+            C.box_trigger_add(
+                C.box_space_on_replace(C.space_by_id(space.id)),
+                ffi.cast('struct trigger *', trg))
+        end)
+        rawset(_G, 'trigger_calls', function()
+            local c = calls
+            calls = {}
+            return c
+        end)
+        -- The result of box_check_txn() and the error it sets.
+        rawset(_G, 'check_txn', function()
+            box.error.clear()
+            if C.box_check_txn() ~= nil then
+                return true
+            end
+            local err = box.error.last()
+            return false, err.code, err.message
+        end)
+    end)
+end)
+
+gn.after_all(function(cg)
+    cg.server:drop()
+end)
+
+gn.before_each(function(cg)
+    cg.server:exec(function()
+        box.schema.space.create('test'):create_index('pk')
+        _G.trigger_calls()
+        for n in pairs(_G.trigger_on_run) do
+            _G.trigger_on_run[n] = nil
+        end
+    end)
+end)
+
+gn.after_each(function(cg)
+    cg.server:exec(function()
+        if box.is_in_txn() then
+            box.rollback()
+        end
+        if box.space.test ~= nil then
+            box.space.test:drop()
+        end
+    end)
+end)
+
+-- A commit trigger gets the data pointer. destroy runs once after the
+-- commit.
+gn.test_commit = function(cg)
+    cg.server:exec(function()
+        local trg = _G.trigger_new(1)
+        box.begin()
+        box.space.test:insert{1}
+        _G.trigger_add_on_commit(trg)
+        box.commit()
+        t.assert_equals(_G.trigger_calls(), {{'run', 1, true},
+                                             {'destroy', 1}})
+    end)
+end
+
+-- A rollback does not run a commit trigger. destroy runs once.
+gn.test_rollback = function(cg)
+    cg.server:exec(function()
+        local trg = _G.trigger_new(1)
+        box.begin()
+        box.space.test:insert{1}
+        _G.trigger_add_on_commit(trg)
+        box.rollback()
+        t.assert_equals(_G.trigger_calls(), {{'destroy', 1}})
+    end)
+end
+
+-- An abort by a yield between statements does not run a commit trigger.
+-- destroy runs once.
+gn.test_abort_by_yield = function(cg)
+    cg.server:exec(function()
+        local trg = _G.trigger_new(1)
+        box.begin()
+        box.space.test:insert{1}
+        _G.trigger_add_on_commit(trg)
+        require('fiber').sleep(0)
+        t.assert_equals(_G.trigger_calls(), {{'destroy', 1}})
+        t.assert_error_msg_contains('aborted by a fiber yield', box.commit)
+        t.assert_equals(_G.trigger_calls(), {})
+    end)
+end
+
+-- box_trigger_delete() removes a linked trigger from its list and calls
+-- destroy. The trigger does not run again, and the drop of the space does
+-- not call destroy again.
+gn.test_delete_linked = function(cg)
+    cg.server:exec(function()
+        local trg = _G.trigger_new(1)
+        _G.trigger_add_on_replace(box.space.test, trg)
+        box.space.test:insert{1}
+        t.assert_equals(_G.trigger_calls(), {{'run', 1, true}})
+        require('ffi').C.box_trigger_delete(trg)
+        t.assert_equals(_G.trigger_calls(), {{'destroy', 1}})
+        box.space.test:insert{2}
+        box.space.test:drop()
+        t.assert_equals(_G.trigger_calls(), {})
+    end)
+end
+
+-- box_trigger_delete() of a trigger that is in no list calls destroy.
+gn.test_delete_unlinked = function(cg)
+    cg.server:exec(function()
+        require('ffi').C.box_trigger_delete(_G.trigger_new(1))
+        t.assert_equals(_G.trigger_calls(), {{'destroy', 1}})
+    end)
+end
+
+-- A trigger deletes itself in its run. destroy runs at once. After the
+-- trigger is freed, its run does DML on the same space: this runs the
+-- same list again, without the deleted trigger. Then the outer run of the
+-- list continues to the next trigger. Under ASAN, an access to the freed
+-- trigger fails the test.
+gn.test_delete_self_in_run = function(cg)
+    cg.server:exec(function()
+        local other = _G.trigger_new(1)
+        local deleted = _G.trigger_new(2)
+        -- The trigger added last runs first.
+        _G.trigger_add_on_replace(box.space.test, other)
+        _G.trigger_add_on_replace(box.space.test, deleted)
+        _G.trigger_on_run[2] = function()
+            require('ffi').C.box_trigger_delete(deleted)
+            box.space.test:insert{2}
+        end
+        box.space.test:insert{1}
+        t.assert_equals(_G.trigger_calls(), {{'run', 2, true},
+                                             {'destroy', 2},
+                                             {'run', 1, true},
+                                             {'after', 2},
+                                             {'run', 1, true}})
+        t.assert_equals(box.space.test:select(), {{1}, {2}})
+        box.space.test:insert{3}
+        t.assert_equals(_G.trigger_calls(), {{'run', 1, true}})
+        require('ffi').C.box_trigger_delete(other)
+        t.assert_equals(_G.trigger_calls(), {{'destroy', 1}})
+    end)
+end
+
+-- A trigger deletes a trigger that runs after it in the same list. The
+-- deleted trigger does not run.
+gn.test_delete_next_in_run = function(cg)
+    cg.server:exec(function()
+        local first = _G.trigger_new(1)
+        local second = _G.trigger_new(2)
+        -- The trigger added last runs first.
+        _G.trigger_add_on_replace(box.space.test, first)
+        _G.trigger_add_on_replace(box.space.test, second)
+        _G.trigger_on_run[2] = function()
+            require('ffi').C.box_trigger_delete(first)
+        end
+        box.space.test:insert{1}
+        t.assert_equals(_G.trigger_calls(), {{'run', 2, true},
+                                             {'destroy', 1},
+                                             {'after', 2}})
+        require('ffi').C.box_trigger_delete(second)
+        t.assert_equals(_G.trigger_calls(), {{'destroy', 2}})
+    end)
+end
+
+gn.test_check_txn = function(cg)
+    cg.server:exec(function()
+        -- Outside of a transaction.
+        t.assert_equals({_G.check_txn()},
+                        {false, box.error.NO_TRANSACTION,
+                         'No active transaction'})
+
+        -- Inside of a transaction.
+        box.begin()
+        t.assert_equals({_G.check_txn()}, {true})
+        box.space.test:insert{1}
+
+        -- Inside of its own commit trigger.
+        local seen
+        box.on_commit(function() seen = {_G.check_txn()} end)
+        box.commit()
+        t.assert_equals(seen, {false, box.error.ILLEGAL_PARAMS,
+                               'Illegal parameters, transaction is ' ..
+                               'being committed or has ended'})
+
+        -- Inside of its own rollback trigger.
+        seen = nil
+        box.begin()
+        box.space.test:insert{2}
+        box.on_rollback(function() seen = {_G.check_txn()} end)
+        box.rollback()
+        t.assert_equals(seen, {false, box.error.ILLEGAL_PARAMS,
+                               'Illegal parameters, transaction is ' ..
+                               'being committed or has ended'})
+
+        -- After an abort by a yield.
+        box.begin()
+        box.space.test:insert{2}
+        require('fiber').sleep(0)
+        t.assert_equals({_G.check_txn()},
+                        {false, box.error.TRANSACTION_YIELD,
+                         'Transaction has been aborted by a fiber yield'})
+        box.rollback()
+    end)
+end
