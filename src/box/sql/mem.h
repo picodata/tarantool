@@ -974,7 +974,73 @@ char *
 mem_encode_map(const struct Mem *mems, uint32_t count, uint32_t *size,
 	       struct region *region);
 
-/** Return a value from ANY, MAP, or ARRAY MEM using the MEM array as keys. */
+/**
+ * A walk down a subscript chain such as x['a'][2:3][1], one step at a time:
+ * mem_subscript_create(), then mem_subscript_key() or mem_subscript_slice()
+ * for each step, then mem_subscript_result().
+ *
+ * A slice copies nothing. It narrows a window of the elements of an array,
+ * which the steps after it walk, and only the result copies the window.
+ *
+ * A step that does not apply, such as a missing key, a slice of anything but
+ * an array, or a key or bound that is not an index, makes the walk miss: the
+ * steps after it do nothing and the result is NULL.
+ *
+ * Whether the walk follows the rules of JSON is settled by the value it
+ * starts from. JSON held by a MAP or an ARRAY is not walked into: a key or a
+ * slice of it misses, so [j][1][0] is NULL, while ([j][1])[0] walks a JSON
+ * value of its own and is not.
+ */
+struct mem_subscript {
+	/**
+	 * The value reached, or the first element of the window. NULL once
+	 * the walk misses.
+	 */
+	const char *data;
+	/** The number of elements in the window. */
+	uint32_t size;
+	/** Whether a slice has made a window of data and size. */
+	bool is_window;
+	/**
+	 * Whether the value walked is JSON. Its positions count from 0, and
+	 * from the end when negative, and it is not sliced.
+	 */
+	bool is_json;
+};
+
+/** Start a walk down a JSON, MAP, or ARRAY MEM. */
+void
+mem_subscript_create(struct mem_subscript *s, const struct Mem *mem);
+
+/**
+ * Step to the element at @a key: of a MAP by key, of an ARRAY by position
+ * counted from 1, and of JSON as a JSON subscript does, from 0 and from the
+ * end when negative. A window counts its own elements from 1, so
+ * [10, 20, 30][2:3][1] is 20.
+ *
+ * @retval 0 on success.
+ * @retval -1 on error, diag is set.
+ */
 int
-mem_getitem(const struct Mem *mem, const struct Mem *keys, int count,
-	    struct Mem *res);
+mem_subscript_key(struct mem_subscript *s, const struct Mem *key);
+
+/**
+ * Narrow the walk to the elements of an array or a window from @a lo to
+ * @a hi, both included. The bounds are read as keys, then clamped to the
+ * elements. A walk down JSON is not sliced, see OP_Getitem.
+ */
+void
+mem_subscript_slice(struct mem_subscript *s, const struct Mem *lo,
+		    const struct Mem *hi);
+
+/**
+ * Make @a res the value the walk has reached: NULL after a miss, an array of
+ * the elements of a window, JSON if the value walked is JSON, and an element
+ * of type ANY otherwise. A window is an ARRAY whatever it is cut from, ANY
+ * included.
+ *
+ * @retval 0 on success.
+ * @retval -1 on error, diag is set.
+ */
+int
+mem_subscript_result(const struct mem_subscript *s, struct Mem *res);

@@ -55,6 +55,7 @@ extras="            \
     SPACE           \
     ILLEGAL         \
     GETITEM         \
+    SLICE           \
 "
 
 IFS=" "

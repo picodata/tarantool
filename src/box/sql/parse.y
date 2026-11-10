@@ -1074,15 +1074,27 @@ expr(A) ::= expr(X) LB getlist(Y) RB. {
   A = expr;
 }
 
-getlist(A) ::= getlist(A) RB LB expr(X). {
+getlist(A) ::= getlist(A) RB LB getstep(X). {
   A = sql_expr_list_append(A, X);
 }
-getlist(A) ::= expr(X). {
+getlist(A) ::= getstep(X). {
   A = sql_expr_list_append(NULL, X);
 }
 
 %type getlist {ExprList *}
 %destructor getlist {sql_expr_list_delete($$);}
+
+// A step of a subscript chain: a key, or the slice `lo:hi`, a TK_SLICE with
+// the bounds as its operands. A slice is a step like a key, so `x[1][2:3][1]`
+// is one chain. Both bounds are required: after `[` a colon starts a named
+// parameter, so `x[:name]` is a key.
+getstep(A) ::= expr(A).
+getstep(A) ::= expr(L) COLON expr(H). {
+  A = sqlPExpr(pParse, TK_SLICE, L, H);
+}
+
+%type getstep {Expr*}
+%destructor getstep {sql_expr_delete($$);}
 
 expr(A) ::= LB exprlist(Y) RB. {
   struct Expr *expr = sql_expr_new_anon(TK_ARRAY);

@@ -187,6 +187,18 @@ g.test_any_type = function()
     end)
 end
 
+-- OP_Getitem of a chain with a slice shows the number of registers of each
+-- step: 2 for a slice and 1 for a key. A chain of keys shows none.
+g.test_getitem_steps = function()
+    g.server:exec(function()
+        local sql = [[SELECT ?[1:2][1], ?[2];]]
+        t.assert_items_include(_G.pseudocode(sql), {
+            'Getitem: r[1] = r[6][r[3..5]] (steps=[2,1])',
+            'Getitem: r[2] = r[8][r[7]]',
+        })
+    end)
+end
+
 -- A text that is too long is cut on a character boundary.
 g.test_long_text = function()
     g.server:exec(function()

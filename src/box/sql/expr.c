@@ -140,11 +140,24 @@ sql_expr_type(struct Expr *pExpr)
 		assert(pExpr->x.pList != NULL);
 		struct ExprList *list = pExpr->x.pList;
 		int count = list->nExpr;
-		assert(count >= 1);
+		assert(count >= 2);
 		struct Expr *value = list->a[count - 1].pExpr;
-		if (sql_expr_type(value) == FIELD_TYPE_JSON)
+		enum field_type type = sql_expr_type(value);
+		if (type == FIELD_TYPE_JSON)
 			return FIELD_TYPE_JSON;
-		return FIELD_TYPE_ANY;
+		/*
+		 * A slice of an ARRAY is an ARRAY, and so is a slice of that.
+		 * Any other chain is ANY: the value that a key yields or an
+		 * ANY holds is not known until the statement runs, and so is
+		 * the type of a slice of it.
+		 */
+		if (type != FIELD_TYPE_ARRAY)
+			return FIELD_TYPE_ANY;
+		for (int i = 0; i < count - 1; ++i) {
+			if (list->a[i].pExpr->op != TK_SLICE)
+				return FIELD_TYPE_ANY;
+		}
+		return FIELD_TYPE_ARRAY;
 	}
 	case TK_CONCAT:
 		return FIELD_TYPE_STRING;
@@ -3471,7 +3484,27 @@ expr_code_map(struct Parse *parser, struct Expr *expr, int reg)
 	sqlVdbeAddOp3(vdbe, OP_Map, len, reg, result_reg);
 }
 
-/** Generate opcodes for operator []. */
+/**
+ * Check that a key of a subscript chain or a bound of a slice is not known to
+ * be a map or an array.
+ */
+static bool
+expr_check_getitem_key(struct Parse *parser, struct Expr *key)
+{
+	enum field_type type = key->op != TK_NULL ? sql_expr_type(key) :
+			       field_type_MAX;
+	if (type != FIELD_TYPE_MAP && type != FIELD_TYPE_ARRAY)
+		return true;
+	diag_set(ClientError, ER_SQL_PARSER_GENERIC,
+		 "Map and array values cannot be keys");
+	parser->is_aborted = true;
+	return false;
+}
+
+/**
+ * Generate opcodes for operator []: a chain of steps, each a key or a slice
+ * `lo:hi`. A key takes one register and a slice takes two, one per bound.
+ */
 static void
 expr_code_getitem(struct Parse *parser, struct Expr *expr, int reg)
 {
@@ -3494,21 +3527,55 @@ expr_code_getitem(struct Parse *parser, struct Expr *expr, int reg)
 		parser->is_aborted = true;
 		return;
 	}
+	/* The bounds of a slice are keys, so they are checked as keys. */
+	int slice_count = 0;
 	for (int i = 0; i < count; ++i) {
-		struct Expr *arg = list->a[i].pExpr;
-		enum field_type type = arg->op != TK_NULL ? sql_expr_type(arg) :
-				       field_type_MAX;
-		if (type == FIELD_TYPE_MAP || type == FIELD_TYPE_ARRAY) {
-			diag_set(ClientError, ER_SQL_PARSER_GENERIC, "Map and "
-				 "array values cannot be keys");
-			parser->is_aborted = true;
+		struct Expr *step = list->a[i].pExpr;
+		if (step->op != TK_SLICE) {
+			if (!expr_check_getitem_key(parser, step))
+				return;
+			continue;
+		}
+		if (!expr_check_getitem_key(parser, step->pLeft) ||
+		    !expr_check_getitem_key(parser, step->pRight))
 			return;
+		++slice_count;
+	}
+	/* JSON known to be one is rejected here, any other in OP_Getitem. */
+	if (slice_count > 0 && type == FIELD_TYPE_JSON) {
+		diag_set(ClientError, ER_UNSUPPORTED, "SQL",
+			 "slices of json values");
+		parser->is_aborted = true;
+		return;
+	}
+	int key_count = count + slice_count;
+	int reg_operands = parser->nMem + 1;
+	parser->nMem += key_count + 1;
+	/* A chain of keys is the list as it is, one register per item. */
+	if (slice_count == 0) {
+		sqlExprCodeExprList(parser, list, reg_operands, 0,
+				    SQL_ECEL_FACTOR);
+		sqlVdbeAddOp3(vdbe, OP_Getitem, count, reg, reg_operands);
+		return;
+	}
+	/* Only a chain with a slice describes its steps, see OP_Getitem. */
+	int *steps = sql_xmalloc((count + 1) * sizeof(*steps));
+	steps[0] = count;
+	int target = reg_operands;
+	for (int i = 0; i < count; ++i) {
+		struct Expr *step = list->a[i].pExpr;
+		if (step->op == TK_SLICE) {
+			sqlExprCodeFactorable(parser, step->pLeft, target++);
+			sqlExprCodeFactorable(parser, step->pRight, target++);
+			steps[i + 1] = 2;
+		} else {
+			sqlExprCodeFactorable(parser, step, target++);
+			steps[i + 1] = 1;
 		}
 	}
-	int reg_operands = parser->nMem + 1;
-	parser->nMem += count + 1;
-	sqlExprCodeExprList(parser, list, reg_operands, 0, SQL_ECEL_FACTOR);
-	sqlVdbeAddOp3(vdbe, OP_Getitem, count, reg, reg_operands);
+	sqlExprCodeFactorable(parser, value, target);
+	sqlVdbeAddOp4(vdbe, OP_Getitem, key_count, reg, reg_operands,
+		      (char *)steps, P4_INTARRAY);
 }
 
 /*

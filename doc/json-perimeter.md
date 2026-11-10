@@ -93,7 +93,9 @@ an `MP_JSON` value. So:
 - an update or upsert result built from a stored tuple and operands that were
   judged with the request is in normal form;
 - a SQL subscript into a JSON value can re-wrap the subtree without looking
-  at it.
+  at it;
+- a SQL array slice can copy the elements it keeps without looking at
+  them.
 
 <a id="module-contract"></a>
 ### Modules hand over normal form
@@ -193,11 +195,11 @@ break.
 A MEM only becomes `MEM_TYPE_JSON`, or holds a `MAP` or `ARRAY` with JSON
 inside, through a producer that normalizes ([sql-json-text](#sql-json-text),
 [sql-cast-container](#sql-cast-container)) or one that copies a value already
-in normal form (a bind, a tuple field, a function return, a subscript). There
-is no other way to set it, and `set_msgpack_value()` in `sql/mem.c` asserts
-normal form on every MessagePack MEM in a debug build. So everything the VDBE
-builds out of MEMs, a tuple for storage or a row for a port, is in normal
-form.
+in normal form (a bind, a tuple field, a function return, a subscript, a
+slice). There is no other way to set it, and `set_msgpack_value()` in
+`sql/mem.c` asserts normal form on every MessagePack MEM in a debug build. So
+everything the VDBE builds out of MEMs, a tuple for storage or a row for a
+port, is in normal form.
 
 <a id="trusted-builders"></a>
 ### Saying "trusted" in C

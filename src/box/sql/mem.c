@@ -3555,39 +3555,59 @@ error:
 }
 
 /*
- * Extract an array index from a subscript key on the PostgreSQL text model: an
- * integer key is used directly, a string key parsed as a signed base-10
- * integer. False (yielding SQL NULL) for any other key type, an unparseable
- * string, or a value outside int64. The caller applies its own convention: an
- * MP_ARRAY subscript is 1-based and rejects negatives, a JSON one is 0-based
- * and counts a negative index from the end.
+ * Extract an array index from a subscript key or a slice bound on the
+ * PostgreSQL text model: an integer key is used directly, a string key parsed
+ * as a signed base-10 integer. -1 (yielding SQL NULL, no diag) for any other
+ * key type, NULL included, or a string that is not an integer in the int64 or
+ * uint64 range. The caller applies its own convention: an MP_ARRAY subscript
+ * is 1-based and rejects negatives, a JSON one is 0-based and counts a
+ * negative index from the end, a slice clamps its bounds to the array.
  */
-static bool
-mem_subscript_index(const struct Mem *key, int64_t *out)
+static int
+mem_get_array_index(const struct Mem *key, int64_t *out)
 {
 	struct Mem tmp;
 	if (mem_is_str(key)) {
 		mem_create(&tmp);
 		mem_copy_as_ephemeral(&tmp, key);
 		if (str_to_int(&tmp) != 0)
-			return false;
+			return -1;
 		key = &tmp;
 	}
 	if (mem_is_uint(key)) {
 		/*
-		 * str_to_int() keeps a value above INT64_MAX unsigned; no
-		 * array is that long, so it cannot be an index.
+		 * No array is longer than INT64_MAX, so a larger index lies
+		 * past the end of any array, just as INT64_MAX does.
 		 */
 		if (key->u.u > (uint64_t)INT64_MAX)
-			return false;
-		*out = (int64_t)key->u.u;
-		return true;
+			*out = INT64_MAX;
+		else
+			*out = (int64_t)key->u.u;
+		return 0;
 	}
 	if (mem_is_nint(key)) {
 		*out = key->u.i;
-		return true;
+		return 0;
 	}
-	return false;
+	return -1;
+}
+
+/*
+ * Locate an element among the @a size elements of an array at *data using the
+ * given key. *data = NULL when the key is not an index of one of them.
+ */
+static void
+mp_elements_getitem(const char **data, uint32_t size, const struct Mem *key)
+{
+	int64_t idx;
+	/* An MP_ARRAY subscript is 1-based and has no negative form. */
+	if (mem_get_array_index(key, &idx) != 0 || idx <= 0 ||
+	    (uint64_t)idx > size) {
+		*data = NULL;
+		return;
+	}
+	for (int64_t i = 1; i < idx; ++i)
+		mp_next(data);
 }
 
 /* Locate an element in a MAP or ARRAY using the given key.*/
@@ -3600,15 +3620,7 @@ mp_getitem(const char **data, const struct Mem *key)
 	}
 	if (mp_typeof(**data) == MP_ARRAY) {
 		uint32_t size = mp_decode_array(data);
-		int64_t idx;
-		/* An MP_ARRAY subscript is 1-based and has no negative form. */
-		if (!mem_subscript_index(key, &idx) || idx <= 0 ||
-		    (uint64_t)idx > size) {
-			*data = NULL;
-			return 0;
-		}
-		for (int64_t i = 1; i < idx; ++i)
-			mp_next(data);
+		mp_elements_getitem(data, size, key);
 		return 0;
 	}
 	struct Mem mem;
@@ -3642,7 +3654,7 @@ mp_json_getitem(const char **data, const struct Mem *key)
 	enum mp_type type = mp_typeof(**data);
 	if (type == MP_ARRAY) {
 		int64_t idx;
-		if (!mem_subscript_index(key, &idx)) {
+		if (mem_get_array_index(key, &idx) != 0) {
 			*data = NULL;
 			return 0;
 		}
@@ -3706,49 +3718,146 @@ mp_json_getitem(const char **data, const struct Mem *key)
 	return 0;
 }
 
-int
-mem_getitem(const struct Mem *mem, const struct Mem *keys, int count,
-	    struct Mem *res)
+/*
+ * Narrow the @a size elements of an array at *data to their slice [lo:hi],
+ * see mem_subscript_slice(). Nothing is copied: *data moves to the first
+ * element taken and @a size becomes the number taken. As for a key,
+ * *data = NULL when a bound is not an index.
+ */
+static void
+mp_elements_getslice(const char **data, uint32_t *size, const struct Mem *lo,
+		     const struct Mem *hi)
 {
-	assert(count > 0);
+	int64_t from;
+	int64_t to;
+	if (mem_get_array_index(lo, &from) != 0 ||
+	    mem_get_array_index(hi, &to) != 0) {
+		*data = NULL;
+		return;
+	}
+	/*
+	 * Clamp the bounds before counting the elements: with from = INT64_MIN
+	 * and to = INT64_MAX the count would overflow.
+	 */
+	if (from < 1)
+		from = 1;
+	if (to > (int64_t)*size)
+		to = *size;
+	if (from > to) {
+		*size = 0;
+		return;
+	}
+	for (int64_t i = 1; i < from; ++i)
+		mp_next(data);
+	*size = to - from + 1;
+}
+
+/* Make @a mem an ARRAY of the @a size elements at @a data. */
+static void
+mem_copy_elements(struct Mem *mem, const char *data, uint32_t size)
+{
+	const char *end = data;
+	for (uint32_t i = 0; i < size; ++i)
+		mp_next(&end);
+	uint32_t len = end - data;
+	uint32_t res_size = mp_sizeof_array(size) + len;
+	mem_clear(mem);
+	sqlVdbeMemGrow(mem, res_size, 0);
+	char *pos = mp_encode_array(mem->z, size);
+	memcpy(pos, data, len);
+	mem->n = res_size;
+	mem->type = MEM_TYPE_ARRAY;
+	assert(mem->flags == 0);
+	/*
+	 * The elements are whole values out of an array in normal form, so the
+	 * new array is in normal form too, see doc/json-perimeter.md#closure.
+	 */
+	assert(mp_verify_json(mem->z, mem->z + res_size, NULL) == JSON_NORM_OK);
+}
+
+void
+mem_subscript_create(struct mem_subscript *s, const struct Mem *mem)
+{
 	assert(mem_is_map(mem) || mem_is_array(mem) || mem_is_json(mem));
-	const char *data = mem->z;
+	s->data = mem->z;
+	s->size = 0;
+	s->is_window = false;
+	s->is_json = mem_is_json(mem);
 	/*
 	 * Strip the MP_EXT header once: the inner value and everything nested
-	 * in it is plain msgpack, so the key walk below is shared with
-	 * MAP/ARRAY.
+	 * in it is plain msgpack, so the walk is shared with MAP/ARRAY.
 	 */
-	bool is_json = mem_is_json(mem);
-	if (is_json) {
+	if (s->is_json) {
+		const char *data = s->data;
 		uint32_t inner_len;
-		data = mp_decode_json(&data, &inner_len);
-		assert(data != NULL);
+		s->data = mp_decode_json(&data, &inner_len);
+		assert(s->data != NULL);
 	}
-	for (int i = 0; i < count && data != NULL; ++i) {
-		int rc = is_json ? mp_json_getitem(&data, &keys[i]) :
-				   mp_getitem(&data, &keys[i]);
-		if (rc != 0)
-			return -1;
+}
+
+int
+mem_subscript_key(struct mem_subscript *s, const struct Mem *key)
+{
+	if (s->data == NULL)
+		return 0;
+	/* A key of a window only skips elements and leaves the window. */
+	if (s->is_window) {
+		mp_elements_getitem(&s->data, s->size, key);
+		s->is_window = false;
+		return 0;
 	}
-	if (data == NULL) {
+	if (s->is_json)
+		return mp_json_getitem(&s->data, key);
+	return mp_getitem(&s->data, key);
+}
+
+void
+mem_subscript_slice(struct mem_subscript *s, const struct Mem *lo,
+		    const struct Mem *hi)
+{
+	assert(!s->is_json);
+	if (s->data == NULL)
+		return;
+	/* A slice of a window narrows it. */
+	if (!s->is_window) {
+		if (mp_typeof(*s->data) != MP_ARRAY) {
+			s->data = NULL;
+			return;
+		}
+		s->size = mp_decode_array(&s->data);
+		s->is_window = true;
+	}
+	mp_elements_getslice(&s->data, &s->size, lo, hi);
+}
+
+int
+mem_subscript_result(const struct mem_subscript *s, struct Mem *res)
+{
+	if (s->data == NULL) {
 		mem_set_null(res);
 		return 0;
 	}
-	if (is_json) {
+	/* A window is a new array, an ARRAY whatever it is cut from. */
+	if (s->is_window) {
+		mem_copy_elements(res, s->data, s->size);
+		return 0;
+	}
+	if (s->is_json) {
 		/*
 		 * A subtree of a valid JSON value is itself valid, so re-wrap
 		 * it verbatim (a present null becomes JSON null).
 		 */
-		const char *start = data;
-		mp_next(&data);
-		uint32_t len = (uint32_t)(data - start);
+		const char *end = s->data;
+		mp_next(&end);
+		uint32_t len = (uint32_t)(end - s->data);
 		/* JSON is taken as is, see doc/json-perimeter.md#closure. */
-		mem_set_json(res, json_norm_from_trusted(start, len));
+		mem_set_json(res, json_norm_from_trusted(s->data, len));
 		return 0;
 	}
 	uint32_t len;
-	if (mem_from_mp(res, data, &len) != 0)
+	if (mem_from_mp(res, s->data, &len) != 0)
 		return -1;
+	/* An element is ANY. */
 	res->flags |= MEM_Any;
 	assert((res->flags & (MEM_Number | MEM_Scalar)) == 0);
 	return 0;

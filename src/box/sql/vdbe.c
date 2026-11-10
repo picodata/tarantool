@@ -1906,11 +1906,19 @@ case OP_Map: {
 }
 
 /**
- * Opcode: Getitem P1 P2 P3 * *
- * Synopsis: r[P2] = r[P3+P1][r[P3@P1]]
+ * Opcode: Getitem P1 P2 P3 P4 *
+ * Predicates:
+ * - HAS_STEPS: P4.ai != NULL
+ * Synopsis:
+ * - {{ HAS_STEPS }} r[P2] = r[P3+P1][r[P3@P1]] (steps=P4)
+ * -                 r[P2] = r[P3+P1][r[P3@P1]]
  *
  * Get an element from the value in register P3 + P1 using values in
- * registers P3, ... P3 + (P1 - 1).
+ * registers P3, ... P3 + (P1 - 1), one key per step. If P4 is an integer
+ * array, some steps are slices: P4 holds the number of steps and then the
+ * number of registers each step takes, 1 for a key and 2 for a slice, whose
+ * registers hold its lower and upper bounds. EXPLAIN shows those numbers,
+ * so `x[1:2][3]` has the steps [2,1].
  */
 case OP_Getitem: {
 	int count = pOp->p1;
@@ -1925,10 +1933,36 @@ case OP_Getitem: {
 			 "map, array or json");
 		goto abort_due_to_error;
 	}
+	/* Only a chain with a slice has steps, and JSON is not sliced. */
+	if (pOp->p4.ai != NULL && mem_is_json(value)) {
+		diag_set(ClientError, ER_UNSUPPORTED, "SQL",
+			 "slices of json values");
+		goto abort_due_to_error;
+	}
 
 	pOut = &aMem[pOp->p2];
-	struct Mem *keys = &aMem[pOp->p3];
-	if (mem_getitem(value, keys, count, pOut) != 0)
+	/* Without P4 each step is a key, which takes one register. */
+	const int *steps = pOp->p4.ai;
+	int step_count = steps != NULL ? steps[0] : count;
+	struct Mem *operand = &aMem[pOp->p3];
+	struct mem_subscript s;
+	mem_subscript_create(&s, value);
+	for (int i = 1; i <= step_count; ++i) {
+		if (steps != NULL && steps[i] == 2) {
+			assert(operand + 1 < value);
+			mem_subscript_slice(&s, &operand[0], &operand[1]);
+			operand += 2;
+			continue;
+		}
+		assert(steps == NULL || steps[i] == 1);
+		assert(operand < value);
+		if (mem_subscript_key(&s, operand) != 0)
+			goto abort_due_to_error;
+		++operand;
+	}
+	/* The steps take all the registers before the value. */
+	assert(operand == value);
+	if (mem_subscript_result(&s, pOut) != 0)
 		goto abort_due_to_error;
 	break;
 }
