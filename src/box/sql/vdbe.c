@@ -648,86 +648,24 @@ vdbe_add_new_autoinc_id(struct Vdbe *vdbe, int64_t id)
 	return 0;
 }
 
-static inline const struct tuple_field *
-vdbe_field_ref_fetch_field(struct vdbe_field_ref *field_ref, uint32_t fieldno)
-{
-	if (field_ref->tuple == NULL)
-		return NULL;
-	struct tuple_format *format = tuple_format(field_ref->tuple);
-	if (fieldno >= tuple_format_field_count(format))
-		return NULL;
-	return tuple_format_field(format, fieldno);
-}
-
 /**
- * Find the left closest field for a given fieldno in field_ref's
- * slot_bitmask. The fieldno is expected to be greater than 0.
- * @param field_ref The vdbe_field_ref instance to use.
- * @param fieldno Number of a field to find the nearest left
- *        neighbor of.
- * @retval >0 An index of the closest smaller fieldno
- *            initialized in slot_bitmask.
- */
-static inline uint32_t
-vdbe_field_ref_closest_slotno(struct vdbe_field_ref *field_ref,
-			      uint32_t fieldno)
-{
-	uint64_t slot_bitmask = field_ref->slot_bitmask;
-	assert(slot_bitmask != 0 && fieldno > 0);
-	uint64_t le_mask = fieldno < 64 ? slot_bitmask & ((1LLU << fieldno) - 1)
-			   : slot_bitmask;
-	assert(bit_clz_u64(le_mask) < 64);
-	return 64 - bit_clz_u64(le_mask) - 1;
-}
-
-/**
- * Get a tuple's field using field_ref's slot_bitmask, and tuple's
- * field_map when possible. Required field must be present in
+ * Get a tuple field. Decode the fields after the last known one up to
+ * fieldno and save their offsets. Required field must be present in
  * tuple.
- * @param field_ref The vdbe_field_ref instance to use.
- * @param fieldno Number of a field to get.
- * @retval not NULL MessagePack field.
  */
 static const char *
 vdbe_field_ref_fetch_data(struct vdbe_field_ref *field_ref, uint32_t fieldno)
 {
-	if (field_ref->slots[fieldno] != 0 || fieldno == 0)
+	uint32_t i = field_ref->slot_count - 1;
+	if (fieldno <= i)
 		return field_ref->data + field_ref->slots[fieldno];
-
-	const char *field_begin;
-	const struct tuple_field *field = vdbe_field_ref_fetch_field(field_ref,
-								     fieldno);
-	if (field != NULL && field->offset_slot != TUPLE_OFFSET_SLOT_NIL) {
-		field_begin = tuple_field(field_ref->tuple, fieldno);
-	} else {
-		uint32_t prev = vdbe_field_ref_closest_slotno(field_ref,
-							      fieldno);;
-		if (fieldno >= 64) {
-			/*
-			 * There could be initialized slots
-			 * that didn't fit in the bitmask.
-			 * Try to find the biggest initialized
-			 * slot.
-			 */
-			for (uint32_t it = fieldno - 1; it > prev; it--) {
-				if (field_ref->slots[it] == 0)
-					continue;
-				prev = it;
-				break;
-			}
-		}
-		field_begin = field_ref->data + field_ref->slots[prev];
-		for (prev++; prev < fieldno; prev++) {
-			mp_next(&field_begin);
-			field_ref->slots[prev] =
-				(uint32_t)(field_begin - field_ref->data);
-			bitmask64_set_bit(&field_ref->slot_bitmask, prev);
-		}
-		mp_next(&field_begin);
+	const char *field = field_ref->data + field_ref->slots[i];
+	while (i < fieldno) {
+		mp_next(&field);
+		field_ref->slots[++i] = (uint32_t)(field - field_ref->data);
 	}
-	field_ref->slots[fieldno] = (uint32_t)(field_begin - field_ref->data);
-	bitmask64_set_bit(&field_ref->slot_bitmask, fieldno);
-	return field_begin;
+	field_ref->slot_count = fieldno + 1;
+	return field;
 }
 
 /**

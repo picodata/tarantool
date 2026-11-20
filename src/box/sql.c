@@ -1303,25 +1303,21 @@ sql_template_space_new(Parse *parser, const char *name)
  * Fill vdbe_field_ref instance with given tuple data.
  *
  * @param field_ref The vdbe_field_ref instance to initialize.
- * @param tuple The tuple object pointer or NULL when undefined.
+ * @param mp_count The number of fields in the data.
  * @param data The tuple data (is always defined).
  * @param data_sz The size of tuple data (is always defined).
  */
 static void
-vdbe_field_ref_fill(struct vdbe_field_ref *field_ref, struct tuple *tuple,
-		    uint32_t mp_count, const char *data, uint32_t data_sz)
+vdbe_field_ref_fill(struct vdbe_field_ref *field_ref, uint32_t mp_count,
+		    const char *data, uint32_t data_sz)
 {
-	field_ref->tuple = tuple;
 	field_ref->data = data;
 	field_ref->data_sz = data_sz;
 
 	field_ref->format = NULL;
 	field_ref->field_count = MIN(field_ref->field_capacity, mp_count);
 	field_ref->slots[0] = 0;
-	memset(&field_ref->slots[1], 0,
-	       field_ref->field_count * sizeof(field_ref->slots[0]));
-	field_ref->slot_bitmask = 0;
-	bitmask64_set_bit(&field_ref->slot_bitmask, 0);
+	field_ref->slot_count = 1;
 }
 
 void
@@ -1330,7 +1326,7 @@ vdbe_field_ref_prepare_data(struct vdbe_field_ref *field_ref, const char *data,
 {
 	const char *field0 = data;
 	uint32_t mp_count = mp_decode_array(&field0);
-	vdbe_field_ref_fill(field_ref, NULL, mp_count, field0,
+	vdbe_field_ref_fill(field_ref, mp_count, field0,
 			    (uint32_t)(field0 - data) + data_sz);
 }
 
@@ -1342,7 +1338,7 @@ vdbe_field_ref_prepare_tuple(struct vdbe_field_ref *field_ref,
 	uint32_t data_sz = tuple_bsize(tuple);
 	const char *field0 = data;
 	uint32_t mp_count = mp_decode_array(&field0);
-	vdbe_field_ref_fill(field_ref, NULL, mp_count, field0,
+	vdbe_field_ref_fill(field_ref, mp_count, field0,
 			    (uint32_t)(field0 - data) + data_sz);
 }
 
@@ -1350,7 +1346,7 @@ void
 vdbe_field_ref_prepare_array(struct vdbe_field_ref *ref, uint32_t field_count,
 			     const char *data, uint32_t data_sz)
 {
-	return vdbe_field_ref_fill(ref, NULL, field_count, data, data_sz);
+	return vdbe_field_ref_fill(ref, field_count, data, data_sz);
 }
 
 void

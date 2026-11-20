@@ -72,6 +72,7 @@ struct Table;
 struct sql_trigger;
 struct space_def;
 struct func;
+struct tuple;
 
 /**
  * Perform parsing of provided expression. This is done by
@@ -342,8 +343,6 @@ sqlSrcListDelete(struct SrcList *list);
  * +-------------------------+
  */
 struct vdbe_field_ref {
-	/** Tuple pointer or NULL when undefined. */
-	struct tuple *tuple;
 	/** Tuple data pointer. */
 	const char *data;
 	/** Tuple data size. */
@@ -355,16 +354,15 @@ struct vdbe_field_ref {
 	/** Format that match data in field data. */
 	struct tuple_format *format;
 	/**
-	 * Bitmask of initialized slots. The fieldno == 0 slot
-	 * must be initialized in vdbe_field_ref constructor.
-	 * This bitmap allows to lookup for the nearest
-	 * initialized slot for a given fieldno to perform as few
-	 * extra tuple decoding as possible.
+	 * Number of fields at the start of the tuple with known offsets.
+	 * Field 0 starts at offset 0, so it is always known and the count
+	 * starts at 1.
 	 */
-	uint64_t slot_bitmask;
+	uint32_t slot_count;
 	/**
-	 * Array of offsets of tuple fields.
-	 * Only values <= rightmost_slot are valid.
+	 * Offsets of tuple fields. Only the first slot_count slots are
+	 * valid: the fields are decoded in order, so the known fields
+	 * are always a prefix of the tuple.
 	 */
 	uint32_t slots[1];
 };
