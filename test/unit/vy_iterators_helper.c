@@ -51,7 +51,7 @@ vy_iterator_C_test_init(size_t cache_size)
 	fiber_init(fiber_c_invoke);
 	tuple_init(NULL);
 	size_t mem_size = 64 * 1024 * 1024;
-	vy_mem_env_create(&mem_env, mem_size, &mem_quota_acct, NULL);
+	vy_mem_env_create(&mem_env, mem_size, &mem_quota_acct, NULL, false);
 	vy_stmt_env_create(&stmt_env, &mem_env);
 	if (vy_cache_env_create(&cache_env, stmt_env.key_format) != 0)
 		panic("failed to create the cache environment");

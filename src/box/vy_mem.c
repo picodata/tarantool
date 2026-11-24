@@ -130,7 +130,8 @@ vy_mem_drain_step(struct vy_mem_drain *drain, size_t bytes)
 
 void
 vy_mem_env_create(struct vy_mem_env *env, size_t memory,
-		  struct vy_quota_acct *quota_acct, struct vy_tx_manager *xm)
+		  struct vy_quota_acct *quota_acct, struct vy_tx_manager *xm,
+		  bool dontdump)
 {
 	/*
 	 * The arena holds vinyl tuples and the in-memory tree extents.
@@ -141,7 +142,7 @@ vy_mem_env_create(struct vy_mem_env *env, size_t memory,
 	 */
 	quota_init(&env->quota, QUOTA_MAX);
 	tuple_arena_create(&env->arena, &env->quota, memory,
-			   SLAB_SIZE, false, "vinyl");
+			   SLAB_SIZE, dontdump, "vinyl");
 	slab_cache_create(&env->cache, &env->arena);
 	mempool_create(&env->tree_extent_pool, &env->cache,
 		       VY_MEM_TREE_EXTENT_SIZE);

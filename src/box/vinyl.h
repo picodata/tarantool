@@ -44,7 +44,8 @@ struct tuple_format;
 
 struct engine *
 vinyl_engine_new(const char *dir, size_t memory,
-		 int read_threads, int write_threads, bool force_recovery);
+		 int read_threads, int write_threads, bool force_recovery,
+		 bool dontdump);
 
 /**
  * Vinyl engine statistics (box.stat.vinyl()).
@@ -107,11 +108,12 @@ vinyl_engine_set_snap_io_rate_limit(struct engine *engine, double limit);
 
 static inline struct engine *
 vinyl_engine_new_xc(const char *dir, size_t memory,
-		    int read_threads, int write_threads, bool force_recovery)
+		    int read_threads, int write_threads, bool force_recovery,
+		    bool dontdump)
 {
 	struct engine *vinyl;
 	vinyl = vinyl_engine_new(dir, memory, read_threads,
-				 write_threads, force_recovery);
+				 write_threads, force_recovery, dontdump);
 	if (vinyl == NULL)
 		diag_raise();
 	return vinyl;

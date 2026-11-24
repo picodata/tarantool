@@ -2626,7 +2626,8 @@ vy_env_compaction_trigger(struct vy_lsm *lsm, struct vy_range *range,
 
 static struct vy_env *
 vy_env_new(const char *path, size_t memory,
-	   int read_threads, int write_threads, bool force_recovery)
+	   int read_threads, int write_threads, bool force_recovery,
+	   bool dontdump)
 {
 	struct vy_env *e = malloc(sizeof(*e));
 	if (unlikely(e == NULL)) {
@@ -2652,7 +2653,8 @@ vy_env_new(const char *path, size_t memory,
 		goto error_squash_queue;
 
 	vy_quota_create(&e->quota, &e->scheduler, memory);
-	vy_mem_env_create(&e->mem_env, memory, &e->quota.acct, e->xm);
+	vy_mem_env_create(&e->mem_env, memory, &e->quota.acct, e->xm,
+			  dontdump);
 	/*
 	 * Create the statement env after the mem env: vinyl tuples are
 	 * allocated from the mem env's arena, so it must exist first.
@@ -2751,10 +2753,12 @@ vy_env_complete_recovery(struct vy_env *env)
 
 struct engine *
 vinyl_engine_new(const char *dir, size_t memory,
-		 int read_threads, int write_threads, bool force_recovery)
+		 int read_threads, int write_threads, bool force_recovery,
+		 bool dontdump)
 {
 	struct vy_env *env = vy_env_new(dir, memory, read_threads,
-					write_threads, force_recovery);
+					write_threads, force_recovery,
+					dontdump);
 	if (env == NULL)
 		return NULL;
 

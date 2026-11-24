@@ -65,10 +65,12 @@ struct vy_mem_env;
  * @param memory The maximum number of in-memory bytes that vinyl uses.
  * @param quota_acct Pure-accounting half of the vinyl quota,
  *                   charged as statements enter and leave memory.
+ * @param dontdump Exclude the tuple arena from core dumps.
  */
 void
 vy_mem_env_create(struct vy_mem_env *env, size_t memory,
-		  struct vy_quota_acct *quota_acct, struct vy_tx_manager *xm);
+		  struct vy_quota_acct *quota_acct, struct vy_tx_manager *xm,
+		  bool dontdump);
 
 /**
  * Destroy a vinyl memory environment.
