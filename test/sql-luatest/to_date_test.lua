@@ -106,6 +106,27 @@ g.test_to_date_error_escape = function()
     end)
 end
 
+g.test_to_date_overflow = function()
+    g.server:exec(function()
+        local sql = [[SELECT TO_DATE(?, ?);]]
+        local cases = {
+            {'5879611-07-11 -0001', '%Y-%m-%d %z'},
+            {'-5879610-06-22 +0001', '%Y-%m-%d %z'},
+            -- In the range, but its midnight is not.
+            {'-5879610-06-22 23:00 +1400', '%Y-%m-%d %H:%M %z'},
+        }
+        for _, c in ipairs(cases) do
+            local _, err = box.execute(sql, c)
+            t.assert_equals(err.message, "Failed to execute SQL statement: " ..
+                            "datetime is overflowed", c[1])
+        end
+        local max = box.execute(sql, {'5879611-07-11', '%Y-%m-%d'})
+        t.assert_equals(max.rows[1][1].epoch, 185480451417600)
+        local min = box.execute(sql, {'-5879610-06-22', '%Y-%m-%d'})
+        t.assert_equals(min.rows[1][1].epoch, -185604722870400)
+    end)
+end
+
 g.test_to_date_wrong_type = function()
     g.server:exec(function()
         local _, err = box.execute([[SELECT TO_DATE(1, '%Y');]])

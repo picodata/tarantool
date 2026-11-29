@@ -2759,6 +2759,16 @@ func_to_date(struct sql_context *ctx, int argc, const struct Mem *argv)
 		rem += SECS_PER_DAY;
 	date.epoch = secs - rem - offset;
 	date.nsec = 0;
+	/*
+	 * strptime() checks only the local date. With a year of up to 7 digits,
+	 * the UTC offset or the move to midnight above can still take the epoch
+	 * out of the supported range.
+	 */
+	if (!datetime_validate(&date)) {
+		ctx->is_aborted = true;
+		diag_set(ClientError, ER_SQL_EXECUTE, "datetime is overflowed");
+		return;
+	}
 	mem_set_datetime(ctx->pOut, &date);
 }
 
