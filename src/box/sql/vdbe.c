@@ -3228,6 +3228,11 @@ case OP_Close: {
  * the current position in the live iterator's direction. VDBE then tries
  * ordinary cursor steps before calling seek. OPFLAG_SEEK_SITE selects
  * the second of two independent probing states.
+ *
+ * The opcode casts a numeric key part to the type of its index part
+ * in place, rounding it if needed: DOUBLE 21.5 becomes INTEGER 21,
+ * INTEGER -32 becomes UNSIGNED 0. Pass the key in registers that no
+ * other code reads, a copy if needed.
  */
 /* Opcode: SeekGT P1 P2 P3 P4 *
  * Synopsis: c[P1].seek_gt(r[P3@P4]); IF none THEN GOTO P2 END
@@ -3249,6 +3254,11 @@ case OP_Close: {
  * the current position in the live iterator's direction. VDBE then tries
  * ordinary cursor steps before calling seek. OPFLAG_SEEK_SITE selects
  * the second of two independent probing states.
+ *
+ * The opcode casts a numeric key part to the type of its index part
+ * in place, rounding it if needed: DOUBLE 21.5 becomes INTEGER 21,
+ * INTEGER -32 becomes UNSIGNED 0. Pass the key in registers that no
+ * other code reads, a copy if needed.
  */
 case OP_SeekLT:         /* jump, in3 */
 case OP_SeekGT: {       /* jump, in3 */
@@ -3331,6 +3341,11 @@ case OP_SeekGT: {       /* jump, in3 */
  * the current position in the live iterator's direction. VDBE then tries
  * ordinary cursor steps before calling seek. OPFLAG_SEEK_SITE selects
  * the second of two independent probing states.
+ *
+ * The opcode casts a numeric key part to the type of its index part
+ * in place, rounding it if needed: DOUBLE 21.5 becomes INTEGER 21,
+ * INTEGER -32 becomes UNSIGNED 0. Pass the key in registers that no
+ * other code reads, a copy if needed.
  */
 /* Opcode: SeekGE P1 P2 P3 P4 *
  * Synopsis: c[P1].seek_ge(r[P3@P4]); IF none THEN GOTO P2 END
@@ -3361,6 +3376,11 @@ case OP_SeekGT: {       /* jump, in3 */
  * the current position in the live iterator's direction. VDBE then tries
  * ordinary cursor steps before calling seek. OPFLAG_SEEK_SITE selects
  * the second of two independent probing states.
+ *
+ * The opcode casts a numeric key part to the type of its index part
+ * in place, rounding it if needed: DOUBLE 21.5 becomes INTEGER 21,
+ * INTEGER -32 becomes UNSIGNED 0. Pass the key in registers that no
+ * other code reads, a copy if needed.
  */
 case OP_SeekLE:         /* jump, in3 */
 case OP_SeekGE: {       /* jump, in3 */

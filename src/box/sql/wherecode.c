@@ -848,9 +848,13 @@ codeSkipScanStart(Parse *parse, WhereLevel *level, int reverse, int reg_base)
 	level->addrSkip = sqlVdbeAddOp2(v, OP_If, level->regSkipGroup, 0);
 	sqlVdbeGoto(v, level->addrSkipEnd);
 	sqlVdbeJumpHere(v, level->addrSkip);
+	/* The seek casts its key in place: keep the prefix registers. */
+	int key = sqlGetTempRange(parse, end);
+	sqlVdbeAddOp3(v, OP_Copy, reg_base, key, end - 1);
 	sqlVdbeAddOp4Int(v, reverse ? OP_SeekLT : OP_SeekGT, level->iIdxCur,
-			 level->addrSkipEnd, reg_base, end);
+			 level->addrSkipEnd, key, end);
 	sqlVdbeChangeP5(v, OPFLAG_SEEK_FORWARD);
+	sqlReleaseTempRange(parse, key, end);
 	if (start != 0) {
 		sqlVdbeAddOp4Int(v, reverse ? OP_IdxLT : OP_IdxGT,
 				 level->iIdxCur, level->addrSkipEnd, reg_base,
@@ -1306,6 +1310,22 @@ sqlWhereCodeOneLoopStart(WhereInfo * pWInfo,	/* Complete information about the W
 			int seek_end = inner_in ? pLevel->addrSkipEnd : addrNxt;
 			uint8_t flags = pLoop->nSkip > 0 ?
 				OPFLAG_SEEK_FORWARD | OPFLAG_SEEK_SITE : 0;
+			/*
+			 * The seek casts numeric key parts to the index part
+			 * types in place, and a key register may be shared: a
+			 * cached column, a bound of an outer loop, a subquery
+			 * result. Seek and check the range with a private copy.
+			 * A skip-scan seek copies its key itself.
+			 */
+			if (pLoop->nSkip == 0) {
+				int key = pParse->nMem + 1;
+				pParse->nMem += nEq + nExtraReg;
+				for (int i = 0; i < nConstraint; i++) {
+					sqlVdbeAddOp2(v, OP_SCopy, regBase + i,
+						      key + i);
+				}
+				regBase = key;
+			}
 			if (pRangeStart != NULL && nBtm > 1) {
 				codeRangeKey(pParse, pLevel, idx_def->key_def,
 					     op, seek_end, addrRangeNull,
