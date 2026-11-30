@@ -370,7 +370,9 @@ end
 
 -- convert from epoch related time to Rata Die related
 local function local_rd(secs)
-    return math_floor((secs + SECS_EPOCH_OFFSET) / SECS_PER_DAY)
+    -- Clamped to the range of c-dt, see local_dt() in datetime.c.
+    local rd = math_floor((secs + SECS_EPOCH_OFFSET) / SECS_PER_DAY)
+    return math.min(math.max(rd, -INT_MAX - 1), INT_MAX)
 end
 
 -- convert UTC seconds to local seconds, adjusting by timezone

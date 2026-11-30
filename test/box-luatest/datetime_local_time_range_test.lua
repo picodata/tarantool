@@ -166,12 +166,17 @@ g.test_stored_datetime = function()
     g.server:exec(function(min_epoch)
         local s = box.space.stored
         t.assert_equals(s.index.d:count(), 2)
+        -- Its local time is a day before the range: the first day is shown.
+        local text = '-5879610-06-22T12:00:00-1200'
         for _, tuple in s:pairs() do
             t.assert_equals(tuple[2].epoch, min_epoch)
             t.assert_equals(tuple[2].tzoffset, -720)
+            t.assert_equals(tostring(tuple[2]), text)
+            t.assert_equals(tuple[2].year, -5879610)
         end
-        local res = box.execute([[SELECT "id" FROM "stored" ORDER BY "d"]])
-        t.assert_equals(#res.rows, 2)
+        local res = box.execute([[
+            SELECT CAST("d" AS STRING) FROM "stored" ORDER BY "d"]])
+        t.assert_equals(res.rows, {{text}, {text}})
         s:drop()
     end, {MIN_EPOCH})
 end

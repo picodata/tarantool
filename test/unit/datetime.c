@@ -552,6 +552,25 @@ datetime_local_time_out_of_range_checks(void)
 	check_plan();
 }
 
+static void
+datetime_local_day_out_of_range_test(void)
+{
+	/* Storage keeps it: its local time is a day before the range. */
+	struct datetime date = {
+		.epoch = MIN_EPOCH_SECS_VALUE,
+		.tzoffset = MIN_TZOFFSET,
+	};
+	char buf[DT_TO_STRING_BUFSIZE];
+
+	plan(4);
+	datetime_to_string(&date, buf, sizeof(buf));
+	is_str(buf, "-5879610-06-22T12:00:00-1200", "the first day");
+	is(datetime_year(&date), -5879610, "year");
+	is(datetime_month(&date), 6, "month");
+	is(datetime_day(&date), 22, "day");
+	check_plan();
+}
+
 static int
 mp_fprint_ext_test(FILE *file, const char **data, int depth)
 {
@@ -1036,12 +1055,13 @@ datetime_strftime_fast_path_test(void)
 int
 main(void)
 {
-	plan(17);
+	plan(18);
 	datetime_test();
 	tostring_datetime_test();
 	parse_date_test();
 	mp_datetime_unpack_valid_checks();
 	datetime_local_time_out_of_range_checks();
+	datetime_local_day_out_of_range_test();
 	mp_datetime_test();
 	mp_print_test();
 	interval_from_map_test();

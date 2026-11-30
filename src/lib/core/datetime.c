@@ -43,8 +43,13 @@ local_dt(int64_t secs)
 static int
 local_dt(int64_t secs)
 {
-	return dt_from_rdn((int)(DIV(secs, SECS_PER_DAY)) +
-			   DT_EPOCH_1970_OFFSET);
+	/*
+	 * datetime_validate() checks only the epoch, so the local time of the
+	 * minimal epoch at a negative offset is a day before the range of
+	 * c-dt. Clamp the day so that it shows the first day, not an overflow.
+	 */
+	int64_t rd_number = DIV(secs, SECS_PER_DAY) + DT_EPOCH_1970_OFFSET;
+	return dt_from_rdn((int)MAX(MIN(rd_number, INT_MAX), INT_MIN));
 }
 
 static int64_t
@@ -222,17 +227,12 @@ datetime_to_string(const struct datetime *date, char *buf, ssize_t len)
 {
 	int offset = date->tzoffset;
 	const char *tz_name = timezone_name(date->tzindex);
-	int64_t rd_seconds = (int64_t)date->epoch + offset * 60 +
-			     SECS_EPOCH_1970_OFFSET;
-	int64_t rd_number = DIV(rd_seconds, SECS_PER_DAY);
-	assert(rd_number <= INT_MAX);
-	assert(rd_number >= INT_MIN);
-	dt_t dt = dt_from_rdn((int)rd_number);
+	dt_t dt = local_dt(local_secs(date));
 
 	int year, month, day, second, nanosec, sign;
 	dt_to_ymd(dt, &year, &month, &day);
 
-	rd_seconds = MOD(rd_seconds, SECS_PER_DAY);
+	int64_t rd_seconds = MOD(local_secs(date), SECS_PER_DAY);
 	int hour = (rd_seconds / 3600) % 24;
 	int minute = (rd_seconds / 60) % 60;
 	second = rd_seconds % 60;
@@ -413,10 +413,7 @@ dt_seconds(const struct datetime *date)
 int64_t
 datetime_year(const struct datetime *date)
 {
-	int64_t rd_seconds = dt_seconds(date);
-	int64_t rd_number = DIV(rd_seconds, SECS_PER_DAY);
-	assert(rd_number <= INT_MAX && rd_number >= INT_MIN);
-	dt_t dt = dt_from_rdn((int)rd_number);
+	dt_t dt = local_dt(local_secs(date));
 	int year;
 	int day;
 	dt_to_yd(dt, &year, &day);
@@ -426,10 +423,7 @@ datetime_year(const struct datetime *date)
 int64_t
 datetime_quarter(const struct datetime *date)
 {
-	int64_t rd_seconds = dt_seconds(date);
-	int64_t rd_number = DIV(rd_seconds, SECS_PER_DAY);
-	assert(rd_number <= INT_MAX && rd_number >= INT_MIN);
-	dt_t dt = dt_from_rdn((int)rd_number);
+	dt_t dt = local_dt(local_secs(date));
 	int year;
 	int quarter;
 	int day;
@@ -440,10 +434,7 @@ datetime_quarter(const struct datetime *date)
 int64_t
 datetime_month(const struct datetime *date)
 {
-	int64_t rd_seconds = dt_seconds(date);
-	int64_t rd_number = DIV(rd_seconds, SECS_PER_DAY);
-	assert(rd_number <= INT_MAX && rd_number >= INT_MIN);
-	dt_t dt = dt_from_rdn((int)rd_number);
+	dt_t dt = local_dt(local_secs(date));
 	int year;
 	int month;
 	int day;
@@ -454,10 +445,7 @@ datetime_month(const struct datetime *date)
 int64_t
 datetime_week(const struct datetime *date)
 {
-	int64_t rd_seconds = dt_seconds(date);
-	int64_t rd_number = DIV(rd_seconds, SECS_PER_DAY);
-	assert(rd_number <= INT_MAX && rd_number >= INT_MIN);
-	dt_t dt = dt_from_rdn((int)rd_number);
+	dt_t dt = local_dt(local_secs(date));
 	int year;
 	int week;
 	int day;
@@ -468,10 +456,7 @@ datetime_week(const struct datetime *date)
 int64_t
 datetime_day(const struct datetime *date)
 {
-	int64_t rd_seconds = dt_seconds(date);
-	int64_t rd_number = DIV(rd_seconds, SECS_PER_DAY);
-	assert(rd_number <= INT_MAX && rd_number >= INT_MIN);
-	dt_t dt = dt_from_rdn((int)rd_number);
+	dt_t dt = local_dt(local_secs(date));
 	int year;
 	int month;
 	int day;
@@ -482,20 +467,14 @@ datetime_day(const struct datetime *date)
 int64_t
 datetime_dow(const struct datetime *date)
 {
-	int64_t rd_seconds = dt_seconds(date);
-	int64_t rd_number = DIV(rd_seconds, SECS_PER_DAY);
-	assert(rd_number <= INT_MAX && rd_number >= INT_MIN);
-	dt_t dt = dt_from_rdn((int)rd_number);
+	dt_t dt = local_dt(local_secs(date));
 	return (int64_t)dt_dow(dt);
 }
 
 int64_t
 datetime_doy(const struct datetime *date)
 {
-	int64_t rd_seconds = dt_seconds(date);
-	int64_t rd_number = DIV(rd_seconds, SECS_PER_DAY);
-	assert(rd_number <= INT_MAX && rd_number >= INT_MIN);
-	dt_t dt = dt_from_rdn((int)rd_number);
+	dt_t dt = local_dt(local_secs(date));
 	int year;
 	int day;
 	dt_to_yd(dt, &year, &day);
