@@ -813,6 +813,10 @@ datetime_increment_by(struct datetime *self, int direction,
 		long gmtoff = offset * 60;
 		epoch_timezone_lookup(secs, tzindex, &gmtoff, &isdst);
 		offset = gmtoff / 60;
+		/* E.g. the local mean time of America/Juneau, +15:02. */
+		rc = verify_range(offset, MIN_TZOFFSET, MAX_TZOFFSET);
+		if (rc != 0)
+			return rc * DATETIME_TZOFFSET_ERROR;
 	}
 	secs = utc_secs(secs, offset);
 	rc = verify_range(secs, MIN_EPOCH_SECS_VALUE, MAX_EPOCH_SECS_VALUE);

@@ -71,6 +71,12 @@ struct tnt_tm;
 #define MIN_TZOFFSET (-12L * 60)
 
 /**
+ * datetime_increment_by() returns it, with the sign of the offset, if the time
+ * zone gives the result an offset out of [MIN_TZOFFSET, MAX_TZOFFSET].
+ */
+#define DATETIME_TZOFFSET_ERROR 2
+
+/**
  * Actually we have lesser number of generated timezones, but 1024
  * might be a good estimate.
  */
@@ -252,7 +258,8 @@ interval_to_string(const struct interval *ival, char *buf, ssize_t len);
  * @param[in] direction addition (0) or subtraction (-1)
  * @param[in] ival interval objects (right operand)
  * @retval 0 if there is no overflow, negative value if there is underflow
- *         or positive if there is overflow.
+ *         or positive if there is overflow. +-DATETIME_TZOFFSET_ERROR if the
+ *         time zone gives the result an offset out of range.
  */
 int
 datetime_increment_by(struct datetime *self, int direction,

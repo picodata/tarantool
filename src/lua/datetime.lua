@@ -451,6 +451,31 @@ local function epoch_from_dt(dt)
     return (dt - DAYS_EPOCH_OFFSET) * SECS_PER_DAY
 end
 
+local MIN_EPOCH = epoch_from_dt(-INT_MAX - 1)
+local MAX_EPOCH = epoch_from_dt(INT_MAX)
+
+-- The date is computed from the local day, which c-dt keeps in int, so it is
+-- checked as well as UTC. The last day is whole, as in the arithmetic.
+local function epoch_in_range(epoch, tzoffset)
+    local secs = epoch + tzoffset * 60
+    return epoch >= MIN_EPOCH and epoch <= MAX_EPOCH and
+           secs >= MIN_EPOCH and secs < MAX_EPOCH + SECS_PER_DAY
+end
+
+local function check_epoch(epoch, tzoffset)
+    -- A time zone gives its local mean time before its standard time, e.g.
+    -- +15:02 in America/Juneau before 1867, which iproto and storage reject.
+    if tzoffset < -720 or tzoffset > 840 then
+        error(('value %d of tzoffset is out of allowed range [-720, 840]'):
+              format(tzoffset), 3)
+    end
+    if not epoch_in_range(epoch, tzoffset) then
+        error(('datetime is out of allowed range [%s, %s], both in UTC '..
+               'and in its time zone'):format(MIN_DATE_TEXT, MAX_DATE_TEXT),
+              3)
+    end
+end
+
 -- Use Olson facilities to determine whether local time in obj is DST
 local function datetime_isdst(obj)
     return builtin.tnt_datetime_isdst(obj)
@@ -653,7 +678,9 @@ local function datetime_new(obj)
         secs = (h or 0) * 3600 + (m or 0) * 60 + (s or 0)
     end
 
-    return datetime_new_dt(dt, secs, nsec, offset or 0, tzindex)
+    local date = datetime_new_dt(dt, secs, nsec, offset or 0, tzindex)
+    check_epoch(date.epoch, date.tzoffset)
+    return date
 end
 
 --[[
@@ -702,6 +729,9 @@ local function interval_tostring(self)
     return ffi.string(buff)
 end
 
+-- DATETIME_TZOFFSET_ERROR in datetime.h.
+local TZOFFSET_ERROR = 2
+
 -- subtract/addition operation for date object and interval
 local function datetime_increment_by(self, direction, ival)
     local rc = builtin.tnt_datetime_increment_by(self, direction, ival)
@@ -709,7 +739,10 @@ local function datetime_increment_by(self, direction, ival)
         return self
     end
     local operation = direction >= 0 and 'addition' or 'subtraction'
-    if rc < 0 then
+    if rc == -TZOFFSET_ERROR or rc == TZOFFSET_ERROR then
+        error(('%s gives the time zone an offset out of allowed range '..
+               '[-720, 840]'):format(operation), 3)
+    elseif rc < 0 then
         error(('%s makes date less than minimum allowed %s'):
                 format(operation, MIN_DATE_TEXT), 3)
     else -- rc > 0
@@ -937,11 +970,12 @@ local function datetime_parse_from(str, obj)
     else
         date, len = datetime_parse_format(str, fmt)
     end
-
-    -- Override timezone, if it was not specified in a parsed
-    -- string.
+    -- If the string has no time zone, datetime_set() applies the default
+    -- and checks the resulting epoch and local day.
     if date.tz == '' and date.tzoffset == 0 then
         datetime_set(date, { tzoffset = tzoffset, tz = tzname })
+    else
+        check_epoch(date.epoch, date.tzoffset)
     end
 
     return date, len
@@ -1043,6 +1077,8 @@ function datetime_set(self, obj)
 
     local ymd = false
     local hms = false
+    -- Changes go to a copy, so a failed set() leaves the datetime as it was.
+    local date = datetime_new_copy(self)
 
     local dt = local_dt(self)
     local y0 = ffi.new('int[1]')
@@ -1105,15 +1141,15 @@ function datetime_set(self, obj)
         if usec ~= nil then
             check_range(usec, 0, 1e6, 'usec')
             check_integer(usec, 'usec')
-            self.nsec = usec * 1e3
+            date.nsec = usec * 1e3
         elseif msec ~= nil then
             check_range(msec, 0, 1e3, 'msec')
             check_integer(msec, 'msec')
-            self.nsec = msec * 1e6
+            date.nsec = msec * 1e6
         elseif nsec ~= nil then
             check_range(nsec, 0, 1e9, 'nsec')
             check_integer(nsec, 'nsec')
-            self.nsec = nsec
+            date.nsec = nsec
         end
     end
 
@@ -1160,37 +1196,41 @@ function datetime_set(self, obj)
             nsec = usec * 1e3
         end
         if tzname ~= nil then
-            offset, self.tzindex = parse_tzname(sec_int, tzname)
+            offset, date.tzindex = parse_tzname(sec_int, tzname)
         end
-        self.epoch = utc_secs(sec_int, offset)
-        self.nsec = nsec
-        self.tzoffset = offset
+        date.epoch = utc_secs(sec_int, offset)
+        date.nsec = nsec
+        date.tzoffset = offset
+        check_epoch(date.epoch, date.tzoffset)
+        ffi.copy(self, date, ffi.sizeof(datetime_t))
 
         return self
     end
 
     -- normalize time to UTC from current timezone
-    time_delocalize(self)
+    time_delocalize(date)
 
     -- .year, .month, .day
     if ymd then
         y = y or y0
         M = M or M0
         d = d or d0
-        datetime_ymd_update(self, y, M, d)
+        datetime_ymd_update(date, y, M, d)
     end
 
     if tzname ~= nil then
-        offset, self.tzindex = parse_tzname(self.epoch, tzname)
+        offset, date.tzindex = parse_tzname(date.epoch, tzname)
     end
 
     -- .hour, .minute, .second
     if hms then
-        datetime_hms_update(self, h or h0, m or m0, sec or sec0)
+        datetime_hms_update(date, h or h0, m or m0, sec or sec0)
     end
 
     -- denormalize back to local timezone
-    time_localize(self, offset)
+    time_localize(date, offset)
+    check_epoch(date.epoch, date.tzoffset)
+    ffi.copy(self, date, ffi.sizeof(datetime_t))
 
     return self
 end

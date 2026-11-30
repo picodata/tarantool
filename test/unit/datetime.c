@@ -531,6 +531,27 @@ mp_datetime_unpack_valid_checks(void)
 	check_plan();
 }
 
+static void
+datetime_local_time_out_of_range_checks(void)
+{
+	/* Iproto and storage take them: the epoch is in range. */
+	static const struct datetime local_out_of_range[] = {
+		{.epoch = MIN_EPOCH_SECS_VALUE, .tzoffset = -1},
+		{.epoch = MIN_EPOCH_SECS_VALUE, .tzoffset = MIN_TZOFFSET},
+	};
+	char buf[DT_TO_STRING_BUFSIZE];
+	size_t i;
+
+	plan(2 * lengthof(local_out_of_range));
+	for (i = 0; i < lengthof(local_out_of_range); i++) {
+		const struct datetime *date = &local_out_of_range[i];
+		uint32_t len = datetime_pack(buf, date) - buf;
+		ok(datetime_validate(date), "valid");
+		is(mp_validate_datetime(buf, len), 0, "valid msgpack");
+	}
+	check_plan();
+}
+
 static int
 mp_fprint_ext_test(FILE *file, const char **data, int depth)
 {
@@ -1015,11 +1036,12 @@ datetime_strftime_fast_path_test(void)
 int
 main(void)
 {
-	plan(16);
+	plan(17);
 	datetime_test();
 	tostring_datetime_test();
 	parse_date_test();
 	mp_datetime_unpack_valid_checks();
+	datetime_local_time_out_of_range_checks();
 	mp_datetime_test();
 	mp_print_test();
 	interval_from_map_test();
