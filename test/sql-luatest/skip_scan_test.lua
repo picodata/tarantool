@@ -4389,7 +4389,7 @@ g.test_null_pass_does_not_check_unreached_in_type = function(cg)
                     if index == 'ordinary' and not reverse then
                         t.assert_equals(result, nil)
                         t.assert_equals(err.code, 171)
-                        t.assert_str_contains(tostring(err), "scalar('x')")
+                        t.assert_str_contains(tostring(err), "string('x')")
                     else
                         t.assert(result, tostring(err))
                         t.assert_equals(result.rows, {})

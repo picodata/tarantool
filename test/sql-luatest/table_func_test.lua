@@ -624,7 +624,8 @@ g.test_ordinality_seek_cost = function(cg)
         ]]
         local res = box.execute('EXPLAIN QUERY PLAN ' .. sql)
         t.assert_str_contains(res.rows[1][4], 'SCAN TABLE GENERATE_SERIES AS G')
-        res = box.execute(sql)
+        -- 10000 seeks take more steps than the default limit allows.
+        res = box.execute(sql, {}, {{sql_vdbe_max_steps = 100000}})
         t.assert_equals(res.rows, {{100}})
         -- The ordinality of a table function is read in order: a cheap seek.
         res = box.execute([[
