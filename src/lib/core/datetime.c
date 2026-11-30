@@ -531,14 +531,16 @@ datetime_totable(const struct datetime *date, struct interval *out)
 {
 	int64_t secs = local_secs(date);
 	int64_t dt = local_dt(secs);
+	/* Not negative before 1970, as the arithmetic expects. */
+	int64_t day_secs = MOD(secs, SECS_PER_DAY);
 
 	out->year = dt_year(dt);
 	out->month = dt_month(dt);
 	out->week = 0;
 	out->day = dt_dom(dt);
-	out->hour = (secs / 3600) % 24;
-	out->min = (secs / 60) % 60;
-	out->sec = secs % 60;
+	out->hour = day_secs / 3600;
+	out->min = (day_secs / 60) % 60;
+	out->sec = day_secs % 60;
 	out->nsec = date->nsec;
 	out->adjust = DT_LIMIT;
 
@@ -750,10 +752,12 @@ datetime_increment_by(struct datetime *self, int direction,
 		is_ymd_updated = true;
 	}
 
-	if (is_ymd_updated) {
-		secs = dt * SECS_PER_DAY - SECS_EPOCH_1970_OFFSET +
-		       secs % SECS_PER_DAY;
-	}
+	/*
+	 * Move the local time by the days added, which keeps the time of day
+	 * also before 1970 and for a local day that local_dt() clamped.
+	 */
+	if (is_ymd_updated)
+		secs += (dt - local_dt(secs)) * SECS_PER_DAY;
 
 	if (hours != 0) {
 		rc = verify_range(secs + direction * hours * 3600,
