@@ -3080,7 +3080,7 @@ sqlExprCodeIN(Parse * pParse,	/* Parsing and code generating context */
 	Vdbe *v;		/* Statement under construction */
 	int *aiMap = 0;		/* Map from vector field to index column */
 	int nVector;		/* Size of vectors for this IN operator */
-	int iDummy;		/* Dummy parameter to exprCodeVector() */
+	int rLhsTemp;		/* Temp register of a scalar LHS, or 0 */
 	Expr *pLeft;		/* The LHS of the IN operator */
 	int i;			/* loop counter */
 	int destStep2;		/* Where to jump when NULLs seen in step 2 */
@@ -3122,7 +3122,7 @@ sqlExprCodeIN(Parse * pParse,	/* Parsing and code generating context */
 	 * the field order that matches the RHS index.
 	 */
 	sqlExprCachePush(pParse);
-	rLhsOrig = exprCodeVector(pParse, pLeft, &iDummy);
+	rLhsOrig = exprCodeVector(pParse, pLeft, &rLhsTemp);
 	/* Tarantoool: Order is always preserved.  */
 	rLhs = rLhsOrig;
 
@@ -3182,6 +3182,16 @@ sqlExprCodeIN(Parse * pParse,	/* Parsing and code generating context */
 		sqlVdbeResolveLabel(v, labelOk);
 		sqlReleaseTempReg(pParse, regCkNull);
 		goto sqlExprCodeIN_finished;
+	}
+
+	/*
+	 * Step 3 casts the LHS in place. A scalar LHS outside a temp
+	 * register may be shared: an aggregate column or result, a
+	 * constant. Then the remaining steps use a copy.
+	 */
+	if (nVector == 1 && rLhsTemp == 0) {
+		rLhs = sqlGetTempReg(pParse);
+		sqlVdbeAddOp2(v, OP_SCopy, rLhsOrig, rLhs);
 	}
 
 	/* Step 2: Check to see if the LHS contains any NULL columns.  If the
