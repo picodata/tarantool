@@ -57,6 +57,8 @@ cmake_args=(
     -DCMAKE_SHARED_LINKER_FLAGS="${LDFLAGS}"
 
     # Dependencies
+    # The OSS-Fuzz runner can have a different OpenSSL version than the builder.
+    -DOPENSSL_USE_STATIC_LIBS=ON
     -DENABLE_BUNDLED_ZSTD=OFF
 )
 
