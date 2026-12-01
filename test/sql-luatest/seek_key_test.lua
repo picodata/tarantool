@@ -100,3 +100,27 @@ g.test_seek_keeps_key_registers = function(cg)
               {{10.5, 'double', 1}, {10.5, 'double', 3}})
     end)
 end
+
+-- IN (SELECT ...) casts its left operand to the type of the subquery
+-- column, which may be the register of an aggregate column or result
+-- or of a constant, so it must cast a copy.
+g.test_in_keeps_operand_registers = function(cg)
+    cg.server:exec(function()
+        local function check(sql, expected)
+            t.assert_equals(assert(box.execute(sql)).rows, expected, sql)
+        end
+        check([[SELECT i.c0 / 2, typeof(i.c0) FROM i GROUP BY i.c0
+                HAVING i.c0 IN (SELECT d FROM s)]], {{10, 'integer'}})
+        check([[SELECT i.c0 / 2, typeof(i.c0) FROM i GROUP BY i.c0
+                HAVING i.c0 IN (SELECT n FROM s)]], {{10, 'integer'}})
+        check([[SELECT max(i.c0) / 4, typeof(max(i.c0)) FROM i
+                HAVING max(i.c0) IN (SELECT d + 9 FROM s)]], {{7, 'integer'}})
+        check('SELECT 21 IN (SELECT d FROM s), 21 / 2', {{true, 10}})
+        -- All equal constants of a statement share a register.
+        check('SELECT i.c0 / 2 FROM i WHERE 2 IN (SELECT d - 19 FROM s)',
+              {{10}, {15}})
+        -- A vector is built in its own registers.
+        check([[SELECT i.c0 / 2 FROM i GROUP BY i.c0
+                HAVING (i.c0, 1) IN (SELECT d, 1 FROM s)]], {{10}})
+    end)
+end
