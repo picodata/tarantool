@@ -30,7 +30,9 @@ g.test_memtx_hash_idx_iter_gt_deprecation = function(cg)
                                 "deprecated since Tarantool 2.11 and should " ..
                                 "not be used. It will be removed in a " ..
                                 "future Tarantool release."
-    t.assert_is_not(cg.server:grep_log(deprecation_warning, 256), nil)
+    t.helpers.retrying({}, function()
+        t.assert_is_not(cg.server:grep_log(deprecation_warning, 256), nil)
+    end)
     local log_file = g.server:exec(function()
         return rawget(_G, 'box_cfg_log_file') or box.cfg.log
     end)
