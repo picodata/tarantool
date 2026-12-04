@@ -1470,6 +1470,18 @@ tuple_format_iterator_next(struct tuple_format_iterator *it,
 		return -1;
 	bit_clear(it->multikey_frame != NULL ?
 		  it->multikey_required_fields : it->required_fields, field->id);
+	/*
+	 * The required fields of a multikey element are checked when its
+	 * frame is popped. An element that opened no frame, such as a nil,
+	 * has none of them, so check now. A leaf element has no required
+	 * fields below it.
+	 */
+	if (field->token.type == JSON_TOKEN_ANY &&
+	    it->parent != &field->token &&
+	    !json_token_is_leaf(&field->token))
+		return tuple_format_required_fields_validate(
+			it->format, it->multikey_required_fields,
+			it->required_fields_sz);
 	return 0;
 eof:
 	if (it->flags & TUPLE_FORMAT_ITERATOR_VALIDATE &&

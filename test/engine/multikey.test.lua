@@ -227,6 +227,24 @@ s.index.sk:select()
 s:drop()
 
 --
+-- A nil array element has no child fields. A required name must
+-- be checked even if the previous element had a name.
+--
+s = box.schema.space.create('test', {engine = engine})
+_ = s:create_index('pk')
+part = {2, 'string', path = 'data[*].name'}
+idx = s:create_index('names', {unique = false, parts = {part}})
+s:insert{1, {data = {{name = 'Bob'}, box.NULL}}}
+-- An empty map element has no name either.
+s:insert{2, {data = {{name = 'Bob'}, setmetatable({}, {__serialize = 'map'})}}}
+-- A nil element is accepted if the name is nullable.
+part.is_nullable = true
+idx:alter({parts = {part}})
+s:insert{3, {data = {{name = 'Bob'}, box.NULL}}}
+idx:select{box.NULL}
+s:drop()
+
+--
 -- Inserting a map where a multikey array is expected is
 -- handled gracefully: no crashes, just an error message.
 --
