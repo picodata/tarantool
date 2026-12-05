@@ -183,11 +183,12 @@ struct vy_task {
 	/** LSM tree this task is for. */
 	struct vy_lsm *lsm;
 	/**
-	 * Copies of lsm->key/cmp_def to protect from
-	 * multithread read/write on alter.
+	 * The run writer construction parameters, built at task
+	 * creation: the key definitions are copies and the
+	 * index options a snapshot, so the worker thread never
+	 * reads objects an alter may modify.
 	 */
-	struct key_def *cmp_def;
-	struct key_def *key_def;
+	struct vy_run_writer_opts writer_opts;
 	/** Range to compact. */
 	struct vy_range *range;
 	/** Run written by this task. */
@@ -204,12 +205,6 @@ struct vy_task {
 	 * need to remember the slices we are compacting.
 	 */
 	struct vy_compaction_plan compaction_plan;
-	/**
-	 * Index options may be modified while a task is in
-	 * progress so we save them here to safely access them
-	 * from another thread.
-	 */
-	struct index_opts index_opts;
 	/**
 	 * Deferred DELETE handler passed to the write iterator.
 	 * It sends deferred DELETE statements generated during
@@ -252,9 +247,15 @@ vy_task_new(struct vy_scheduler *scheduler, struct vy_worker *worker,
 	task->worker = worker;
 	task->start_time = ev_monotonic_now(loop());
 	task->lsm = lsm;
-	task->cmp_def = key_def_dup(lsm->cmp_def);
-	task->key_def = key_def_dup(lsm->key_def);
-	task->index_opts = lsm->opts;
+	task->writer_opts = (struct vy_run_writer_opts){
+		.dirpath = lsm->env->path,
+		.space_id = lsm->space_id,
+		.iid = lsm->index_id,
+		.cmp_def = key_def_dup(lsm->cmp_def),
+		.key_def = key_def_dup(lsm->key_def),
+		.index_opts = lsm->opts,
+		.dict_sample = &task->dict_sample,
+	};
 	vy_lsm_ref(lsm);
 	diag_create(&task->diag);
 	task->deferred_delete_handler.iface = &vy_task_deferred_delete_iface;
@@ -269,8 +270,8 @@ vy_task_delete(struct vy_task *task)
 	assert(task->deferred_delete_in_progress == 0);
 	vy_compaction_plan_destroy(&task->compaction_plan);
 	vy_dict_sample_destroy(&task->dict_sample);
-	key_def_delete(task->cmp_def);
-	key_def_delete(task->key_def);
+	key_def_delete(task->writer_opts.cmp_def);
+	key_def_delete(task->writer_opts.key_def);
 	vy_lsm_unref(task->lsm);
 	diag_destroy(&task->diag);
 	free(task);
@@ -1140,7 +1141,6 @@ vy_task_write_run(struct vy_task *task)
 {
 	enum { YIELD_LOOPS = 32 };
 
-	struct vy_lsm *lsm = task->lsm;
 	struct vy_stmt_stream *wi = task->wi;
 
 	ERROR_INJECT(ERRINJ_VY_RUN_WRITE,
@@ -1148,17 +1148,9 @@ vy_task_write_run(struct vy_task *task)
 			       "vinyl dump"); return -1;});
 	ERROR_INJECT_SLEEP(ERRINJ_VY_RUN_WRITE_DELAY);
 
-	struct vy_run_writer_opts opts = {
-		.dirpath = lsm->env->path,
-		.space_id = lsm->space_id,
-		.iid = lsm->index_id,
-		.cmp_def = task->cmp_def,
-		.key_def = task->key_def,
-		.index_opts = task->index_opts,
-		.dict_sample = &task->dict_sample,
-	};
 	struct vy_run_writer writer;
-	if (vy_run_writer_create(&writer, task->new_run, &opts) != 0)
+	if (vy_run_writer_create(&writer, task->new_run,
+				 &task->writer_opts) != 0)
 		goto fail;
 
 	if (wi->iface->start(wi) != 0)
@@ -1501,7 +1493,8 @@ vy_task_dump_new(struct vy_scheduler *scheduler, struct vy_worker *worker,
 	 */
 	struct vy_stmt_stream *wi;
 	bool is_last_level = (lsm->run_count == 0);
-	wi = vy_write_iterator_new(task->cmp_def, lsm->index_id == 0,
+	wi = vy_write_iterator_new(task->writer_opts.cmp_def,
+				   lsm->index_id == 0,
 				   is_last_level, scheduler->read_views, NULL);
 	if (wi == NULL)
 		goto err_wi;
@@ -1800,7 +1793,8 @@ vy_task_compaction_new(struct vy_scheduler *scheduler, struct vy_worker *worker,
 
 	struct vy_compaction_plan *plan = &range->compaction_plan;
 	struct vy_stmt_stream *wi;
-	wi = vy_write_iterator_new(task->cmp_def, lsm->index_id == 0,
+	wi = vy_write_iterator_new(task->writer_opts.cmp_def,
+				   lsm->index_id == 0,
 				   plan->is_last_level,
 				   scheduler->read_views,
 				   lsm->index_id > 0 ? NULL :
