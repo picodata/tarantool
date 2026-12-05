@@ -965,3 +965,42 @@ g.test_dropped_result_keeps_stale_verdict = function(cg)
         box.cfg{vinyl_defer_deletes = defer}
     end)
 end
+
+-- A cached tombstone drops the flags of the statement it is made
+-- from: a reader that skips a prepared row marks the in-memory
+-- DELETE under it stale in place, and a cached copy keeping the
+-- mark would trip an assert in vy_cache_get() on the next lookup.
+g.test_cached_delete_drops_stale_mark = function(cg)
+    cg.server:exec(function()
+        local helpers = require('test.vinyl-luatest.tuple_cache_helpers')
+        local s = box.schema.space.create('test', {engine = 'vinyl',
+                                                   defer_deletes = true})
+        s:create_index('pk')
+        s:create_index('sk', {parts = {{2, 'unsigned'}}, unique = false})
+        s:replace{0, 0}
+        s:replace{1, 10}
+        -- With the row on disk, the DELETE stays deferred.
+        box.snapshot()
+        -- The DELETE stays above the horizon, so a scan caches it.
+        local pin = helpers.pin_horizon()
+        s:delete{1}
+        t.assert_equals(s.index.sk:stat().memory.rows, 0,
+            'the DELETE is deferred')
+
+        local write = helpers.suspended_write(function()
+            s:replace{1, 20}
+        end)
+        -- The primary lookup skips the prepared REPLACE and marks
+        -- the DELETE under it stale.
+        box.begin({txn_isolation = 'read-confirmed'})
+        t.assert_equals(s.index.sk:select({10}), {})
+        box.commit()
+        t.assert_not(write.fail(), 'the writer rolls back')
+
+        -- The scan caches the DELETE, the lookup is served by it.
+        t.assert_equals(s:select(), {{0, 0}})
+        t.assert_ge(s.index.pk:stat().cache.rows, 2)
+        t.assert_equals(s:get({1}), nil)
+        pin.release()
+    end)
+end

@@ -964,6 +964,47 @@ vy_entry_multikey_idx(struct vy_entry entry, struct key_def *key_def)
 }
 
 /**
+ * Make a private DELETE entry at @a lsn holding only the key of
+ * @a entry, to be cached as a tombstone. An explicit DELETE
+ * invalidates the cache, so a tombstone made from a tuple is
+ * rare, but with TTL a row expires without one, and a scan
+ * records each expired row it crosses as a tombstone. Using
+ * vy_stmt_dup to copy an entire tuple would waste cache memory.
+ * A key is copied as is. Any other statement, a tuple-shaped
+ * DELETE included, is reduced to its key by @a cmp_def at the
+ * entry's multikey position and takes the key's comparison hint:
+ * under a multikey definition, a tuple's hint is its position.
+ *
+ * @param entry   The entry to make the DELETE from.
+ * @param cmp_def Key definition of the key to extract.
+ * @param format  The key format for the extracted key.
+ * @param lsn     The LSN of the result.
+ * @retval The new DELETE entry, none on allocation failure.
+ */
+static inline struct vy_entry
+vy_entry_dup_delete(struct vy_entry entry, struct key_def *cmp_def,
+		    struct tuple_format *format, int64_t lsn)
+{
+	struct vy_entry del;
+	if (vy_stmt_is_key(entry.stmt)) {
+		del.stmt = vy_stmt_dup(entry.stmt);
+		del.hint = entry.hint;
+	} else {
+		int multikey_idx = vy_entry_multikey_idx(entry, cmp_def);
+		del.stmt = vy_stmt_extract_key(entry.stmt, cmp_def, format,
+					       multikey_idx);
+		if (del.stmt != NULL)
+			del.hint = vy_stmt_hint(del.stmt, cmp_def);
+	}
+	if (del.stmt == NULL)
+		return vy_entry_none();
+	vy_stmt_set_flags(del.stmt, 0);
+	vy_stmt_set_type(del.stmt, IPROTO_DELETE);
+	vy_stmt_set_lsn(del.stmt, lsn);
+	return del;
+}
+
+/**
  * Create a key entry from a MessagePack array without a header.
  */
 static inline struct vy_entry

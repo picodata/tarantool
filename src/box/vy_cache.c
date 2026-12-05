@@ -1868,15 +1868,13 @@ vy_cache_builder_add_delete(struct vy_cache_builder *builder,
 			vy_stmt_set_lsn(prev.stmt, delete_lsn);
 		return;
 	}
-	struct vy_entry delete_entry;
-	delete_entry.stmt = vy_stmt_dup(delete_key.stmt);
+	struct vy_entry delete_entry = vy_entry_dup_delete(
+		delete_key, cache->cmp_def,
+		tuple_format(cache->env->empty_key.stmt), delete_lsn);
 	if (delete_entry.stmt == NULL) {
 		vy_cache_builder_break_link(builder);
 		return;
 	}
-	delete_entry.hint = delete_key.hint;
-	vy_stmt_set_type(delete_entry.stmt, IPROTO_DELETE);
-	vy_stmt_set_lsn(delete_entry.stmt, delete_lsn);
 	if (vy_cache_insert(cache, delete_entry, builder, prev) == NULL)
 		vy_cache_builder_break_link(builder);
 	tuple_unref(delete_entry.stmt);
