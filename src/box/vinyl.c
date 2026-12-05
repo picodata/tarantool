@@ -2008,6 +2008,51 @@ vy_update(struct vy_env *env, struct vy_tx *tx, struct txn_stmt *stmt,
 }
 
 /**
+ * Replace stmt->new_tuple in the secondary indexes with
+ * explicit deletion of stmt->old_tuple, if any.
+ *
+ * @param env   Vinyl environment.
+ * @param tx    Current transaction.
+ * @param stmt  Statement carrying the new and old tuples.
+ * @param space Space to replace in.
+ * @param pk    Primary index LSM tree.
+ * @retval 0 Success.
+ * @retval -1 Memory or write set error.
+ */
+static int
+vy_replace_sk(struct vy_env *env, struct vy_tx *tx,
+	      struct txn_stmt *stmt, struct space *space,
+	      struct vy_lsm *pk)
+{
+	if (space->index_count == 1)
+		return 0;
+	int rc = 0;
+	struct tuple *delete = NULL;
+	if (stmt->old_tuple != NULL) {
+		delete = vy_stmt_new_surrogate_delete(pk->mem_format,
+						      stmt->old_tuple);
+		if (delete == NULL)
+			return -1;
+	}
+	for (uint32_t i = 1; i < space->index_count; i++) {
+		struct vy_lsm *lsm = vy_lsm(space->index[i]);
+		if (vy_is_committed(env, lsm))
+			continue;
+		if (delete != NULL) {
+			rc = vy_tx_set(tx, lsm, delete);
+			if (rc != 0)
+				break;
+		}
+		rc = vy_tx_set(tx, lsm, stmt->new_tuple);
+		if (rc != 0)
+			break;
+	}
+	if (delete != NULL)
+		tuple_unref(delete);
+	return rc;
+}
+
+/**
  * A shared part of INSERT and UPSERT, when the latter inserts
  * the first tuple. Insert the tuple into the primary and all
  * secondaries; during recovery, skip indexes to which the
@@ -2384,36 +2429,7 @@ vy_replace(struct vy_env *env, struct vy_tx *tx, struct txn_stmt *stmt,
 		return -1;
 	if (is_blind)
 		vy_lsm_probe_blind_write(pk, stmt->new_tuple);
-	if (space->index_count == 1)
-		return 0;
-	/*
-	 * Replace in secondary indexes with explicit deletion
-	 * of the old tuple, if any.
-	 */
-	int rc = 0;
-	struct tuple *delete = NULL;
-	if (stmt->old_tuple != NULL) {
-		delete = vy_stmt_new_surrogate_delete(pk->mem_format,
-						      stmt->old_tuple);
-		if (delete == NULL)
-			return -1;
-	}
-	for (uint32_t i = 1; i < space->index_count; i++) {
-		struct vy_lsm *lsm = vy_lsm(space->index[i]);
-		if (vy_is_committed(env, lsm))
-			continue;
-		if (delete != NULL) {
-			rc = vy_tx_set(tx, lsm, delete);
-			if (rc != 0)
-				break;
-		}
-		rc = vy_tx_set(tx, lsm, stmt->new_tuple);
-		if (rc != 0)
-			break;
-	}
-	if (delete != NULL)
-		tuple_unref(delete);
-	return rc;
+	return vy_replace_sk(env, tx, stmt, space, pk);
 }
 
 static int
