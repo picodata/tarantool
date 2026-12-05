@@ -623,7 +623,9 @@ vy_write_iterator_deferred_delete(struct vy_write_iterator *stream,
 	}
 	/*
 	 * Invoke the callback to generate a deferred DELETE
-	 * in case the current tuple was overwritten.
+	 * in case the current tuple was overwritten. The DELETE
+	 * is stamped with the LSN of the overwriting statement so
+	 * that it strictly dominates the stale SK REPLACE.
 	 */
 	if (stream->deferred_delete.stmt != NULL) {
 		struct vy_deferred_delete_handler *handler =
