@@ -23,6 +23,8 @@ memory, so a large range can be read with `LIMIT`.
 | `UNNEST(array)` | `VALUE`, elements of a SQL or JSON array |
 | `UNNEST(array, array, ...)` | `VALUE_1`, `VALUE_2`, ..., elements of several arrays by position |
 | `JSON_EACH(object)` | `KEY STRING`, `VALUE JSON`, pairs from a JSON object |
+| `JSON_EACH(array)` | `KEY STRING`, `VALUE JSON`, the elements of a JSON array with their indexes |
+| `JSON_EACH(scalar)` | `KEY STRING`, `VALUE JSON`, one row with a `NULL` key and the JSON scalar or JSON `null` |
 
 `GENERATE_SERIES` gives an `INTEGER` or a `DECIMAL` series. An `INTEGER`
 series takes two integers that fit in `int64` and includes both bounds. For
@@ -114,9 +116,41 @@ SELECT * FROM UNNEST([1, 2, 3], ['a', 'b']);
 
 PostgreSQL names each of these columns `unnest`. Here the columns have
 different names, so a query can refer to them without aliases.
-`JSON_EACH` reads the top-level key-value pairs of a JSON object. A SQL `MAP`
-requires an explicit `CAST(... AS JSON)` before passing it to `JSON_EACH`.
-Wrong container types and scalar arguments produce a SQL type error.
+`JSON_EACH` reads any JSON value, with the keys and the values that
+`json_each` gives in DuckDB: the top-level key-value pairs of an object, the
+top-level elements of an array, or the value itself for a scalar and a JSON
+`null`. It does not expand a nested array or object. In PostgreSQL,
+`json_each` takes only an object. A SQL value of another type requires an
+explicit `CAST(... AS JSON)` before passing it to `JSON_EACH`.
+
+For an array, `KEY` is the index of the element from 0. `KEY` has the type
+`STRING`, the same as for an object, so the index is the text of the number.
+As a text, it sorts as a text: `'10'` is before `'2'` in `ORDER BY KEY`. Use
+`CAST(KEY AS INTEGER)` when the index must be a number. `KEY` does not tell an
+array from an object: `[5]` and `{"0": 5}` give the same row. To join two
+arrays by the position, use `WITH ORDINALITY`: a join on `KEY` compares all
+pairs of rows, and a join on `ORDINALITY` reads each row once, if the arguments
+do not read other sources of the query
+(see [Search by ordinality](#search-by-ordinality)).
+
+```sql
+SELECT * FROM JSON_EACH(CAST([10, 20, null] AS JSON));
+-- KEY = '0', VALUE = 10
+-- KEY = '1', VALUE = 20
+-- KEY = '2', VALUE = null, a JSON value
+```
+
+A scalar and a JSON `null` have no key, so `KEY` is SQL `NULL`. In a
+`LEFT JOIN`, `KEY` is also `NULL` for a left row without a pair. Use
+`VALUE IS NULL` to find such a row: `VALUE` of a row of the function is never
+SQL `NULL`.
+
+```sql
+SELECT * FROM JSON_EACH(CAST(5 AS JSON));
+-- KEY = NULL, VALUE = 5
+SELECT * FROM JSON_EACH(JSON_NULL());
+-- KEY = NULL, VALUE = null, a JSON value
+```
 
 The final query result follows the usual SQL ordering rules. Use `ORDER BY`
 when its order matters, including when reading a JSON object.
@@ -180,8 +214,8 @@ A type that cannot be cast, such as `STRING` for a number, is an error when
 the statement is prepared. A value whose type is known only at execution, such
 as a bound parameter, gives a type mismatch then.
 
-JSON `null` is a JSON value, not SQL `NULL`. It is invalid where an array or
-object is required, but remains a value when read from a container.
+JSON `null` is a JSON value, not SQL `NULL`. It is invalid where an array
+is required, but remains a value when read from a container or by `JSON_EACH`.
 `COUNT(VALUE)` counts JSON `null` and skips SQL `NULL`:
 
 | Argument to `UNNEST` | `COUNT(*)` | `COUNT(VALUE)` |

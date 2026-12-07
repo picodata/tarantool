@@ -57,6 +57,21 @@ local function assert_prepared_statement(conn, sql, metadata, rows)
     conn:unprepare(stmt_id)
 end
 
+-- A JSON array with a value of each JSON type, as an SQL expression.
+local JSON_ELEMENTS = "CAST([10, 'x', null, true, [1], {'a': 1}] AS JSON)"
+
+-- The text of each value of JSON_ELEMENTS.
+local JSON_ELEMENTS_TEXT = {'10', '"x"', 'null', 'true', '[1]', '{"a": 1}'}
+
+-- The statements that create a table with a JSON column of arrays: two
+-- elements in the first row and an empty array in the second row.
+local ARRAYS_TABLE_DDL = {
+    [[CREATE TABLE T_TFUNC_A(ID INT PRIMARY KEY, DOC JSON);]],
+    [[INSERT INTO T_TFUNC_A VALUES
+        (1, CAST('[10, 20]' AS JSON)),
+        (2, CAST('[]' AS JSON));]],
+}
+
 g.test_select = function(cg)
     cg.server:exec(function()
         local res = box.execute([[SELECT * FROM generate_series(1, 3);]])
@@ -420,6 +435,183 @@ g.test_json_each_with_ordinality = function(cg)
         t.assert_equals(res.rows[1][1], 'a')
         t.assert_equals(tostring(res.rows[1][2]), '1')
         t.assert_equals(res.rows[1][3], 1)
+    end)
+end
+
+-- json_each gives a row for each element of a JSON array, as in DuckDB.
+-- The rows come in the order of the array. KEY is the index of the element
+-- as text, from '0', because the type of the column is STRING for an object
+-- too. A JSON null element is a JSON value, not SQL NULL.
+g.test_json_each_array = function(cg)
+    cg.server:exec(function(elements, texts)
+        local res = assert(box.execute(
+            'SELECT KEY, VALUE, VALUE IS NULL FROM json_each(' ..
+            elements .. ')'))
+        t.assert_equals(res.metadata, {
+            {name = 'KEY', type = 'string'},
+            {name = 'VALUE', type = 'json'},
+            {name = 'COLUMN_1', type = 'boolean'},
+        })
+        t.assert_equals(#res.rows, #texts)
+        for i, row in ipairs(res.rows) do
+            t.assert_equals(row[1], tostring(i - 1))
+            t.assert_equals(row[3], false)
+            t.assert_equals(tostring(row[2]), texts[i])
+        end
+
+        res = box.execute([[
+            SELECT * FROM json_each(CAST([10, 20] AS JSON)) WITH ORDINALITY;
+        ]])
+        t.assert_equals(res.metadata, {
+            {name = 'KEY', type = 'string'},
+            {name = 'VALUE', type = 'json'},
+            {name = 'ORDINALITY', type = 'unsigned'},
+        })
+        t.assert_equals(#res.rows, 2)
+        t.assert_equals(res.rows[1][1], '0')
+        t.assert_equals(tostring(res.rows[1][2]), '10')
+        t.assert_equals(res.rows[1][3], 1)
+        t.assert_equals(res.rows[2][1], '1')
+        t.assert_equals(tostring(res.rows[2][2]), '20')
+        t.assert_equals(res.rows[2][3], 2)
+
+        -- KEY is text: it compares with a text and sorts as text.
+        res = box.execute([[
+            SELECT KEY, CAST(KEY AS INTEGER) FROM json_each(
+                CAST([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] AS JSON))
+            ORDER BY KEY;
+        ]])
+        t.assert_equals(#res.rows, 12)
+        t.assert_equals(res.rows[1], {'0', 0})
+        t.assert_equals(res.rows[2], {'1', 1})
+        t.assert_equals(res.rows[3], {'10', 10})
+        t.assert_equals(res.rows[4], {'11', 11})
+        t.assert_equals(res.rows[5], {'2', 2})
+
+        res = box.execute([[
+            SELECT CAST(VALUE AS INTEGER) FROM json_each(
+                CAST([10, 20, 30] AS JSON)) WHERE KEY = '1';
+        ]])
+        t.assert_equals(res.rows, {{20}})
+    end, {JSON_ELEMENTS, JSON_ELEMENTS_TEXT})
+end
+
+-- An array of arrays: unnest gives the inner arrays, and json_each gives
+-- the elements of each inner array with the index in that array.
+g.test_json_each_array_after_unnest = function(cg)
+    cg.server:exec(function()
+        local res = assert(box.execute([=[
+            SELECT i.KEY, CAST(i.VALUE AS INTEGER)
+              FROM unnest(CAST('[[1, 2], [3]]' AS JSON)) AS a
+                   JOIN json_each(a.VALUE) AS i ON true;
+        ]=]))
+        t.assert_equals(res.rows, {{'0', 1}, {'1', 2}, {'0', 3}})
+    end)
+end
+
+-- json_each reads the elements of an array of a JSON column for each row
+-- of the table. A row with an empty array stays in a LEFT JOIN.
+g.test_json_each_array_of_column = function(cg)
+    cg.server:exec(function(ddl)
+        for _, sql in ipairs(ddl) do
+            box.execute(sql)
+        end
+        local res = assert(box.execute([[
+            SELECT t.ID, e.KEY, CAST(e.VALUE AS INTEGER)
+              FROM T_TFUNC_A AS t LEFT JOIN json_each(t.DOC) AS e ON true
+              ORDER BY 1, 3;
+        ]]))
+        t.assert_equals(res.rows, {{1, '0', 10}, {1, '1', 20},
+                                   {2, box.NULL, box.NULL}})
+    end, {ARRAYS_TABLE_DDL})
+end
+
+-- A join of two arrays by the position seeks by the ordinality.
+g.test_json_each_ordinality_seek = function(cg)
+    cg.server:exec(function()
+        local sql = [[
+            SELECT a.KEY, CAST(b.VALUE AS INTEGER)
+              FROM json_each(CAST([1, 2, 3] AS JSON)) WITH ORDINALITY a
+                   LEFT JOIN json_each(CAST([4, 5] AS JSON)) WITH ORDINALITY b
+                   ON a.ORDINALITY = b.ORDINALITY;
+        ]]
+        local res = assert(box.execute('EXPLAIN QUERY PLAN ' .. sql))
+        t.assert_str_contains(res.rows[2][4], 'AS B USING ORDINALITY')
+        res = assert(box.execute(sql))
+        t.assert_equals(res.rows, {{'0', 4}, {'1', 5}, {'2', box.NULL}})
+    end)
+end
+
+-- json_each gives one row for a JSON scalar and for a JSON null, as in DuckDB:
+-- a NULL key and the value itself. One statement reads all kinds of values.
+g.test_json_each_scalar = function(cg)
+    cg.server:exec(function()
+        local stmt = assert(box.prepare([[
+            SELECT KEY, VALUE, VALUE IS NULL, ORDINALITY
+              FROM json_each(CAST(? AS JSON)) WITH ORDINALITY;
+        ]]))
+        for _, case in ipairs({
+            {'{"a": 1}', 'a', '1'},
+            {'5', box.NULL, '5'},
+            {'[5]', '0', '5'},
+            {'1.5', box.NULL, '1.5'},
+            {'"x"', box.NULL, '"x"'},
+            {'true', box.NULL, 'true'},
+            {'null', box.NULL, 'null'},
+            {'[null]', '0', 'null'},
+        }) do
+            local rows = assert(stmt:execute({case[1]})).rows
+            t.assert_equals(#rows, 1, case[1])
+            t.assert_equals(rows[1][1], case[2], case[1])
+            t.assert_equals(tostring(rows[1][2]), case[3], case[1])
+            t.assert_equals(rows[1][3], false, case[1])
+            t.assert_equals(rows[1][4], 1, case[1])
+        end
+        for _, empty in ipairs({'[]', '{}', box.NULL}) do
+            t.assert_equals(assert(stmt:execute({empty})).rows, {})
+        end
+        stmt:unprepare()
+
+        box.execute([[SET SESSION "sql_full_metadata" = true;]])
+        local res = box.execute([[SELECT * FROM json_each(json_null());]])
+        box.execute([[SET SESSION "sql_full_metadata" = false;]])
+        t.assert_equals(res.metadata[1].is_nullable, true)
+        t.assert_equals(res.metadata[2].is_nullable, false)
+    end)
+end
+
+-- One query reads a column with values of all kinds. In a LEFT JOIN, KEY is
+-- NULL for a scalar and for a row without a pair, and VALUE is NULL only for
+-- a row without a pair.
+g.test_json_each_mixed_column = function(cg)
+    cg.server:exec(function()
+        box.execute([[CREATE TABLE T_TFUNC_A(ID INT PRIMARY KEY, DOC JSON);]])
+        box.execute([[
+            INSERT INTO T_TFUNC_A VALUES
+                (1, CAST('{"a": 1}' AS JSON)), (2, CAST('[10, 20]' AS JSON)),
+                (3, CAST('5' AS JSON)), (4, CAST('null' AS JSON)),
+                (5, CAST('[]' AS JSON)), (6, NULL);
+        ]])
+        local res = assert(box.execute([[
+            SELECT t.ID, e.KEY, CAST(e.VALUE AS STRING)
+              FROM T_TFUNC_A AS t LEFT JOIN json_each(t.DOC) AS e ON true
+              ORDER BY 1, 2;
+        ]]))
+        t.assert_equals(res.rows, {
+            {1, 'a', '1'},
+            {2, '0', '10'},
+            {2, '1', '20'},
+            {3, box.NULL, '5'},
+            {4, box.NULL, 'null'},
+            {5, box.NULL, box.NULL},
+            {6, box.NULL, box.NULL},
+        })
+        res = assert(box.execute([[
+            SELECT t.ID
+              FROM T_TFUNC_A AS t LEFT JOIN json_each(t.DOC) AS e ON true
+              WHERE e.VALUE IS NULL ORDER BY 1;
+        ]]))
+        t.assert_equals(res.rows, {{5}, {6}})
     end)
 end
 
@@ -1853,13 +2045,12 @@ g.test_unnest_errors = function(cg)
         t.assert_str_contains(err.message,
                               'unnest expects array or json array argument')
 
-        _, err = box.execute([[SELECT * FROM json_each(CAST([1] AS JSON));]])
-        t.assert_str_contains(err.message,
-                              'json_each expects json object argument')
-
-        _, err = box.execute([[SELECT * FROM json_each(CAST(1 AS JSON));]])
-        t.assert_str_contains(err.message,
-                              'json_each expects json object argument')
+        -- A value of another SQL type needs an explicit cast to JSON.
+        for _, arg in ipairs({'1', '1.5', "'[1]'", '[1]', "{'a': 1}"}) do
+            _, err = box.execute(('SELECT * FROM json_each(%s);'):format(arg))
+            t.assert_str_contains(err.message,
+                                  'json_each expects json argument')
+        end
 
         _, err = box.execute([[SELECT * FROM unnest();]])
         t.assert_str_contains(err.message, 'Wrong number of arguments')
@@ -2344,11 +2535,11 @@ g.test_extended_types_and_containers = function(cg)
         t.assert_equals(r.rows, {{1.5}})
         for _, source in ipairs({'JSON_EACH(NULL)',
                                  [[JSON_EACH(CAST('{}' AS JSON))]],
+                                 [[JSON_EACH(CAST('[]' AS JSON))]],
                                  [[UNNEST(CAST('[]' AS JSON))]]}) do
             t.assert_equals(box.execute('SELECT * FROM ' .. source).rows, {})
         end
         for _, source in ipairs({"JSON_EACH({'x':1})",
-                                 'JSON_EACH(JSON_NULL())',
                                  'GENERATE_SERIES(1.5e0,2)',
                                  'GENERATE_SERIES(0,9223372036854775808)'}) do
             local _, err = box.execute('SELECT * FROM ' .. source)

@@ -484,12 +484,15 @@ Tests: `json_cast` group.
 read arguments serialized from SQL `Mem` values. Those values have already
 crossed the SQL input perimeter. `UNNEST` copies SQL array elements unchanged,
 including nested JSON. For a JSON array, `UNNEST` wraps each inner element;
-`JSON_EACH` wraps each object value. Both use `json_norm_from_trusted()` and
-`mp_encode_json()`: a subtree of a normalized value remains normalized.
-They do not normalize again. A JSON null element remains JSON, not SQL NULL.
+`JSON_EACH` wraps each object value, each array element and a scalar. Both use
+`json_norm_from_trusted()` and `mp_encode_json()`: a subtree of a normalized
+value remains normalized. They do not normalize again. A JSON null element
+remains JSON, not SQL NULL.
 
 Tests: `test/sql-luatest/table_func_test.lua`, `test_unnest_json_array`,
-`test_json_each_after_unnest_json_array`, `test_null_counts`.
+`test_json_each_after_unnest_json_array`, `test_json_each_array`,
+`test_json_each_array_after_unnest`, `test_json_each_scalar`,
+`test_json_each_mixed_column`, `test_null_counts`.
 
 ### From a compiled module
 

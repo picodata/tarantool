@@ -206,7 +206,7 @@ main(void)
 	memory_init();
 	fiber_init(fiber_c_invoke);
 	coll_init();
-	plan(76);
+	plan(86);
 	struct sql_table_func_ops saved = ops;
 #define CHECK_REQUIRED(method) do { \
 	ops = saved; \
@@ -321,9 +321,38 @@ main(void)
 	is(unnest->ops->open(json_args, json_args + 5, &ctx), -1,
 	   "UNNEST rejects a JSON scalar after allocation");
 	is(ctx, NULL, "partial UNNEST state is not transferred");
-	is(each->ops->open(json_args, json_args + 5, &ctx), -1,
-	   "JSON_EACH rejects a JSON scalar after allocation");
-	is(ctx, NULL, "partial JSON_EACH state is not transferred");
+	const char *row;
+	const char *row_end;
+	is(each->ops->open(json_args, json_args + 5, &ctx), 0,
+	   "JSON_EACH opens a JSON scalar");
+	is(each->ops->next(ctx, &row, &row_end), 0,
+	   "JSON_EACH reads the row of a scalar");
+	/* An array of nil and a JSON value: fixext1 of the type MP_JSON. */
+	ok(row_end - row == 5 && memcmp(row, "\x92\xc0\xd4\x14\x01", 5) == 0,
+	   "the row of a scalar is a NULL key and the scalar");
+	is(each->ops->next(ctx, &row, &row_end), 0,
+	   "JSON_EACH reaches the end of a scalar");
+	is(row, NULL, "a scalar gives one row");
+	each->ops->close(ctx);
+	/* A JSON array of the numbers 10 and 20: ext8 of length 3. */
+	static const char array_args[] = "\x91\xc7\x03\x14\x92\x0a\x14";
+	is(each->ops->open(array_args, array_args + 7, &ctx), 0,
+	   "JSON_EACH opens a JSON array");
+	is(each->ops->next(ctx, &row, &row_end), 0,
+	   "JSON_EACH reads the first element");
+	/* An array of the string '0' (0x30) and a JSON value. */
+	ok(row_end - row == 6 &&
+	   memcmp(row, "\x92\xa1\x30\xd4\x14\x0a", 6) == 0,
+	   "the first row is the index 0 as text and the element");
+	is(each->ops->next(ctx, &row, &row_end), 0,
+	   "JSON_EACH reads the second element");
+	ok(row_end - row == 6 &&
+	   memcmp(row, "\x92\xa1\x31\xd4\x14\x14", 6) == 0,
+	   "the second row is the index 1 as text and the element");
+	is(each->ops->next(ctx, &row, &row_end), 0,
+	   "JSON_EACH reaches the end of an array");
+	is(row, NULL, "there is no row after the last element of an array");
+	each->ops->close(ctx);
 	check_generate_series_open();
 	is(live_contexts, 0, "all iterator contexts released");
 	space_cache_destroy();
