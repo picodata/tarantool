@@ -4001,6 +4001,46 @@ box_session_su(uint32_t uid)
 	return 0;
 }
 
+/**
+ * Temporarily change the effective user of the current fiber to
+ * the user @a uid, like the two-argument form of
+ * box.session.su(user, func). The session user is not affected.
+ * The previously effective user is restored when the callback returns.
+ *
+ * The previously effective user is obtained with effective_user() on
+ * purpose. A fiber that has not used a session yet has no credentials,
+ * and effective_user() creates an on-demand session for it first. A
+ * raw fiber()->storage.credentials could be NULL, and restoring it
+ * would leave the fiber with a session and no credentials once the
+ * callback uses the session.
+ */
+API_EXPORT int
+box_session_su_fiber(uint32_t uid, box_session_su_func func, void *ctx)
+{
+	if (box_check_configured() != 0)
+		return -1;
+	struct user *user = user_find(uid);
+	if (user == NULL)
+		return -1;
+	if (access_check_session(user) < 0)
+		return -1;
+	struct credentials *old_credentials = effective_user();
+	struct credentials su_credentials;
+	credentials_create(&su_credentials, user);
+	fiber()->storage.credentials = &su_credentials;
+	/*
+	 * Restore the original credentials and destroy the temporary ones.
+	 * The guard also runs if the callback unwinds and the compiler lets
+	 * it through (clang terminates the process instead), see box.h.
+	 */
+	auto guard = make_scoped_guard([&] {
+		fiber_set_user(fiber(), old_credentials);
+		credentials_destroy(&su_credentials);
+	});
+	func(ctx);
+	return 0;
+}
+
 API_EXPORT int
 box_session_user_id(uint32_t *uid)
 {

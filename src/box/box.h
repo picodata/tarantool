@@ -715,6 +715,36 @@ API_EXPORT int
 box_session_su(uint32_t uid);
 
 /**
+ * A callback invoked by box_session_su_fiber() with the effective
+ * user of the current fiber already switched to the requested user.
+ */
+typedef void
+(*box_session_su_func)(void *ctx);
+
+/**
+ * Temporarily change the effective user of the current fiber to
+ * the user @a uid, like the two-argument form of
+ * box.session.su(user, func). The session user is not affected.
+ * The previously effective user is restored when the callback returns.
+ *
+ * The callback must not unwind: a callback which can fail must catch the
+ * failure itself and report it through @a ctx. What happens otherwise
+ * depends on the compiler. API_EXPORT carries the nothrow attribute,
+ * which clang treats as noexcept: an exception or a Rust panic escaping
+ * the callback terminates the process. gcc treats the attribute as a
+ * hint only and lets the unwinding through: the effective user and the
+ * temporary credentials are restored on the way out, and the unwinding
+ * goes on to the caller.
+ * \param uid new user identifier
+ * \param func callback to invoke under the new user
+ * \param ctx context passed to the callback as is
+ * \retval -1 on error (check box_error_last())
+ * \retval 0 on success
+ */
+API_EXPORT int
+box_session_su_fiber(uint32_t uid, box_session_su_func func, void *ctx);
+
+/**
  * Return the current session user identifier.
  * Session user can be changed with box_session_su()
  * or setuid functions.
