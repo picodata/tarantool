@@ -72,18 +72,15 @@ struct vy_read_src {
  * Not necessary to call is but calling it allows to optimize internal memory
  * allocation
  */
-static NODISCARD int
+static void
 vy_read_iterator_reserve(struct vy_read_iterator *itr, uint32_t capacity)
 {
 	if (itr->src_capacity >= capacity)
-		return 0;
-	struct vy_read_src *new_src = calloc(capacity, sizeof(*new_src));
-	if (new_src == NULL) {
-		diag_set(OutOfMemory, capacity * sizeof(*new_src),
-			 "calloc", "new_src");
-		return -1;
-	}
-	memcpy(new_src, itr->src, itr->src_count * sizeof(*new_src));
+		return;
+	struct vy_read_src *new_src = xmalloc(capacity * sizeof(*new_src));
+	/* A new iterator has no array: memcpy() from NULL is UB. */
+	if (itr->src_count > 0)
+		memcpy(new_src, itr->src, itr->src_count * sizeof(*new_src));
 	for (uint32_t i = 0; i < itr->src_count; i++) {
 		vy_history_create(&new_src[i].history,
 				  &itr->lsm->env->history_node_pool);
@@ -92,7 +89,6 @@ vy_read_iterator_reserve(struct vy_read_iterator *itr, uint32_t capacity)
 	free(itr->src);
 	itr->src = new_src;
 	itr->src_capacity = capacity;
-	return 0;
 }
 
 /**
@@ -102,10 +98,8 @@ vy_read_iterator_reserve(struct vy_read_iterator *itr, uint32_t capacity)
 static struct vy_read_src *
 vy_read_iterator_add_src(struct vy_read_iterator *itr)
 {
-	if (itr->src_count == itr->src_capacity) {
-		if (vy_read_iterator_reserve(itr, itr->src_count + 1) != 0)
-			return NULL;
-	}
+	if (itr->src_count == itr->src_capacity)
+		vy_read_iterator_reserve(itr, MAX(8, 2 * itr->src_capacity));
 	struct vy_read_src *src = &itr->src[itr->src_count++];
 	memset(src, 0, sizeof(*src));
 	src->max_lsn = INT64_MAX;
