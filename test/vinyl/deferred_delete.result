@@ -884,6 +884,119 @@ sk:select()
 s:drop()
 ---
 ...
+--
+-- INSERT, blind DELETE, INSERT of one key in one transaction
+-- overwrites nothing, so the primary index must get a plain
+-- INSERT, not one with the deferred DELETE flag. Such a statement
+-- used to fail an assertion on dump.
+--
+s = box.schema.space.create('test', {engine = 'vinyl'})
+---
+...
+pk = s:create_index('pk')
+---
+...
+sk = s:create_index('sk', {parts = {2, 'unsigned'}, unique = false})
+---
+...
+box.begin()
+---
+...
+s:upsert({1, 1}, {{'=', 2, 2}}) -- the key is missing: INSERT
+---
+...
+s:delete{1} -- blind DELETE
+---
+...
+s:upsert({1, 1}, {{'=', 2, 2}})
+---
+...
+box.commit()
+---
+...
+box.snapshot()
+---
+- ok
+...
+pk:select()
+---
+- - [1, 1]
+...
+sk:select()
+---
+- - [1, 1]
+...
+-- A blind REPLACE over an INSERT of the same transaction
+-- overwrites nothing committed either.
+box.begin()
+---
+...
+s:insert{3, 1}
+---
+- [3, 1]
+...
+s:replace{3, 3}
+---
+- [3, 3]
+...
+box.commit()
+---
+...
+box.snapshot()
+---
+- ok
+...
+pk:select()
+---
+- - [1, 1]
+  - [3, 3]
+...
+sk:select()
+---
+- - [1, 1]
+  - [3, 3]
+...
+-- Carry the flag over only for the primary key: a secondary
+-- key's chain may begin with a REPLACE where the primary key's
+-- begins with an INSERT.
+box.begin()
+---
+...
+s:upsert({2, 1}, {{'=', 2, 2}}) -- the key is missing: INSERT
+---
+...
+s:replace{2, 2} -- a new secondary key: REPLACE {2, 2}
+---
+- [2, 2]
+...
+s:delete{2} -- blind DELETE
+---
+...
+s:upsert({2, 2}, {{'=', 2, 2}})
+---
+...
+box.commit()
+---
+...
+box.snapshot()
+---
+- ok
+...
+pk:select()
+---
+- - [1, 1]
+  - [2, 2]
+  - [3, 3]
+...
+sk:select()
+---
+- - [1, 1]
+  - [2, 2]
+  - [3, 3]
+...
+s:drop()
+---
+...
 box.cfg{vinyl_cache = vinyl_cache}
 ---
 ...

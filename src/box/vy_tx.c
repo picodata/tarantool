@@ -1106,13 +1106,6 @@ vy_tx_prepare(struct vy_tx *tx)
 			 */
 			type = IPROTO_INSERT;
 			vy_stmt_set_type(v->entry.stmt, type);
-			/*
-			 * In case of INSERT, no statement was actually
-			 * overwritten so no need to generate a deferred
-			 * DELETE for secondary indexes.
-			 */
-			vy_stmt_del_flag(v->entry.stmt,
-					 VY_STMT_DEFERRED_DELETE);
 		}
 
 		if (!v->is_first_insert && type == IPROTO_INSERT) {
@@ -1524,6 +1517,15 @@ vy_tx_set_entry(struct vy_tx *tx, struct vy_lsm *lsm, struct vy_entry entry)
 		 */
 		if (vy_stmt_flags(old->entry.stmt) & VY_STMT_DEFERRED_DELETE)
 			vy_stmt_add_flag(entry.stmt, VY_STMT_DEFERRED_DELETE);
+		/*
+		 * If the primary key's chain began with an INSERT, the
+		 * transaction commits an INSERT, if anything, and an
+		 * INSERT promises that no older version of the key
+		 * exists: it can't carry the flag, whether inherited
+		 * or set by a blind write.
+		 */
+		if (old->is_first_insert && lsm->index_id == 0)
+			vy_stmt_del_flag(entry.stmt, VY_STMT_DEFERRED_DELETE);
 	}
 
 	if (old == NULL && vy_stmt_type(entry.stmt) == IPROTO_INSERT)
