@@ -1003,7 +1003,7 @@ struct mem_subscript {
 	bool is_window;
 	/**
 	 * Whether the value walked is JSON. Its positions count from 0, and
-	 * from the end when negative, and it is not sliced.
+	 * from the end when negative, and a slice of it is JSON.
 	 */
 	bool is_json;
 };
@@ -1015,8 +1015,8 @@ mem_subscript_create(struct mem_subscript *s, const struct Mem *mem);
 /**
  * Step to the element at @a key: of a MAP by key, of an ARRAY by position
  * counted from 1, and of JSON as a JSON subscript does, from 0 and from the
- * end when negative. A window counts its own elements from 1, so
- * [10, 20, 30][2:3][1] is 20.
+ * end when negative. A window counts its own elements the way the value it
+ * was cut from does, so CAST([10, 20, 30] AS JSON)[0:1][-1] is 20.
  *
  * @retval 0 on success.
  * @retval -1 on error, diag is set.
@@ -1027,7 +1027,7 @@ mem_subscript_key(struct mem_subscript *s, const struct Mem *key);
 /**
  * Narrow the walk to the elements of an array or a window from @a lo to
  * @a hi, both included. The bounds are read as keys, then clamped to the
- * elements. A walk down JSON is not sliced, see OP_Getitem.
+ * elements.
  */
 void
 mem_subscript_slice(struct mem_subscript *s, const struct Mem *lo,
@@ -1036,8 +1036,7 @@ mem_subscript_slice(struct mem_subscript *s, const struct Mem *lo,
 /**
  * Make @a res the value the walk has reached: NULL after a miss, an array of
  * the elements of a window, JSON if the value walked is JSON, and an element
- * of type ANY otherwise. A window is an ARRAY whatever it is cut from, ANY
- * included.
+ * of type ANY otherwise. A window of JSON is JSON, and an ARRAY otherwise.
  *
  * @retval 0 on success.
  * @retval -1 on error, diag is set.

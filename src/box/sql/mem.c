@@ -3561,7 +3561,8 @@ error:
  * key type, NULL included, or a string that is not an integer in the int64 or
  * uint64 range. The caller applies its own convention: an MP_ARRAY subscript
  * is 1-based and rejects negatives, a JSON one is 0-based and counts a
- * negative index from the end, a slice clamps its bounds to the array.
+ * negative index from the end, a slice clamps its bounds to the array after
+ * that.
  */
 static int
 mem_get_array_index(const struct Mem *key, int64_t *out)
@@ -3595,18 +3596,28 @@ mem_get_array_index(const struct Mem *key, int64_t *out)
 /*
  * Locate an element among the @a size elements of an array at *data using the
  * given key. *data = NULL when the key is not an index of one of them.
+ *
+ * An MP_ARRAY subscript is 1-based and has no negative form. A subscript of
+ * an array in JSON (@a is_json) is 0-based and a negative one counts from the
+ * end.
  */
 static void
-mp_elements_getitem(const char **data, uint32_t size, const struct Mem *key)
+mp_elements_getitem(const char **data, uint32_t size, const struct Mem *key,
+		    bool is_json)
 {
 	int64_t idx;
-	/* An MP_ARRAY subscript is 1-based and has no negative form. */
-	if (mem_get_array_index(key, &idx) != 0 || idx <= 0 ||
-	    (uint64_t)idx > size) {
+	if (mem_get_array_index(key, &idx) != 0) {
 		*data = NULL;
 		return;
 	}
-	for (int64_t i = 1; i < idx; ++i)
+	int64_t base = is_json ? 0 : 1;
+	if (is_json && idx < 0)
+		idx += size;
+	if (idx < base || idx - base >= (int64_t)size) {
+		*data = NULL;
+		return;
+	}
+	for (int64_t i = base; i < idx; ++i)
 		mp_next(data);
 }
 
@@ -3620,7 +3631,7 @@ mp_getitem(const char **data, const struct Mem *key)
 	}
 	if (mp_typeof(**data) == MP_ARRAY) {
 		uint32_t size = mp_decode_array(data);
-		mp_elements_getitem(data, size, key);
+		mp_elements_getitem(data, size, key, false);
 		return 0;
 	}
 	struct Mem mem;
@@ -3653,20 +3664,8 @@ mp_json_getitem(const char **data, const struct Mem *key)
 {
 	enum mp_type type = mp_typeof(**data);
 	if (type == MP_ARRAY) {
-		int64_t idx;
-		if (mem_get_array_index(key, &idx) != 0) {
-			*data = NULL;
-			return 0;
-		}
 		uint32_t size = mp_decode_array(data);
-		if (idx < 0)
-			idx += (int64_t)size;
-		if (idx < 0 || (uint64_t)idx >= size) {
-			*data = NULL;
-			return 0;
-		}
-		for (int64_t i = 0; i < idx; ++i)
-			mp_next(data);
+		mp_elements_getitem(data, size, key, true);
 		return 0;
 	}
 	if (type == MP_MAP) {
@@ -3722,11 +3721,12 @@ mp_json_getitem(const char **data, const struct Mem *key)
  * Narrow the @a size elements of an array at *data to their slice [lo:hi],
  * see mem_subscript_slice(). Nothing is copied: *data moves to the first
  * element taken and @a size becomes the number taken. As for a key,
- * *data = NULL when a bound is not an index.
+ * *data = NULL when a bound is not an index. The bounds follow the
+ * convention of a key, see mp_elements_getitem().
  */
 static void
 mp_elements_getslice(const char **data, uint32_t *size, const struct Mem *lo,
-		     const struct Mem *hi)
+		     const struct Mem *hi, bool is_json)
 {
 	int64_t from;
 	int64_t to;
@@ -3735,38 +3735,55 @@ mp_elements_getslice(const char **data, uint32_t *size, const struct Mem *lo,
 		*data = NULL;
 		return;
 	}
+	int64_t base = is_json ? 0 : 1;
+	if (is_json) {
+		if (from < 0)
+			from += *size;
+		if (to < 0)
+			to += *size;
+	}
 	/*
 	 * Clamp the bounds before counting the elements: with from = INT64_MIN
 	 * and to = INT64_MAX the count would overflow.
 	 */
-	if (from < 1)
-		from = 1;
-	if (to > (int64_t)*size)
-		to = *size;
+	int64_t last = base + (int64_t)*size - 1;
+	if (from < base)
+		from = base;
+	if (to > last)
+		to = last;
 	if (from > to) {
 		*size = 0;
 		return;
 	}
-	for (int64_t i = 1; i < from; ++i)
+	for (int64_t i = base; i < from; ++i)
 		mp_next(data);
 	*size = to - from + 1;
 }
 
-/* Make @a mem an ARRAY of the @a size elements at @a data. */
+/*
+ * Make @a mem an array of the @a size elements at @a data: an ARRAY, or JSON
+ * if @a is_json.
+ */
 static void
-mem_copy_elements(struct Mem *mem, const char *data, uint32_t size)
+mem_copy_elements(struct Mem *mem, const char *data, uint32_t size,
+		  bool is_json)
 {
 	const char *end = data;
 	for (uint32_t i = 0; i < size; ++i)
 		mp_next(&end);
 	uint32_t len = end - data;
-	uint32_t res_size = mp_sizeof_array(size) + len;
+	uint32_t array_size = mp_sizeof_array(size) + len;
+	uint32_t res_size = is_json ? mp_sizeof_json_len(array_size) :
+			    array_size;
 	mem_clear(mem);
 	sqlVdbeMemGrow(mem, res_size, 0);
-	char *pos = mp_encode_array(mem->z, size);
+	char *pos = mem->z;
+	if (is_json)
+		pos = mp_encode_extl(pos, MP_JSON, array_size);
+	pos = mp_encode_array(pos, size);
 	memcpy(pos, data, len);
 	mem->n = res_size;
-	mem->type = MEM_TYPE_ARRAY;
+	mem->type = is_json ? MEM_TYPE_JSON : MEM_TYPE_ARRAY;
 	assert(mem->flags == 0);
 	/*
 	 * The elements are whole values out of an array in normal form, so the
@@ -3802,7 +3819,7 @@ mem_subscript_key(struct mem_subscript *s, const struct Mem *key)
 		return 0;
 	/* A key of a window only skips elements and leaves the window. */
 	if (s->is_window) {
-		mp_elements_getitem(&s->data, s->size, key);
+		mp_elements_getitem(&s->data, s->size, key, s->is_json);
 		s->is_window = false;
 		return 0;
 	}
@@ -3815,7 +3832,6 @@ void
 mem_subscript_slice(struct mem_subscript *s, const struct Mem *lo,
 		    const struct Mem *hi)
 {
-	assert(!s->is_json);
 	if (s->data == NULL)
 		return;
 	/* A slice of a window narrows it. */
@@ -3827,7 +3843,7 @@ mem_subscript_slice(struct mem_subscript *s, const struct Mem *lo,
 		s->size = mp_decode_array(&s->data);
 		s->is_window = true;
 	}
-	mp_elements_getslice(&s->data, &s->size, lo, hi);
+	mp_elements_getslice(&s->data, &s->size, lo, hi, s->is_json);
 }
 
 int
@@ -3837,9 +3853,9 @@ mem_subscript_result(const struct mem_subscript *s, struct Mem *res)
 		mem_set_null(res);
 		return 0;
 	}
-	/* A window is a new array, an ARRAY whatever it is cut from. */
+	/* A window is a new array: JSON out of JSON, and an ARRAY otherwise. */
 	if (s->is_window) {
-		mem_copy_elements(res, s->data, s->size);
+		mem_copy_elements(res, s->data, s->size, s->is_json);
 		return 0;
 	}
 	if (s->is_json) {

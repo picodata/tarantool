@@ -3541,13 +3541,6 @@ expr_code_getitem(struct Parse *parser, struct Expr *expr, int reg)
 			return;
 		++slice_count;
 	}
-	/* JSON known to be one is rejected here, any other in OP_Getitem. */
-	if (slice_count > 0 && type == FIELD_TYPE_JSON) {
-		diag_set(ClientError, ER_UNSUPPORTED, "SQL",
-			 "slices of json values");
-		parser->is_aborted = true;
-		return;
-	}
 	int key_count = count + slice_count;
 	int reg_operands = parser->nMem + 1;
 	parser->nMem += key_count + 1;

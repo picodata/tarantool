@@ -94,8 +94,8 @@ an `MP_JSON` value. So:
   judged with the request is in normal form;
 - a SQL subscript into a JSON value can re-wrap the subtree without looking
   at it;
-- a SQL array slice can copy the elements it keeps without looking at
-  them.
+- a SQL slice of an array or of a JSON value can copy the elements it keeps
+  without looking at them.
 
 <a id="module-contract"></a>
 ### Modules hand over normal form

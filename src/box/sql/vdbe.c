@@ -1933,12 +1933,6 @@ case OP_Getitem: {
 			 "map, array or json");
 		goto abort_due_to_error;
 	}
-	/* Only a chain with a slice has steps, and JSON is not sliced. */
-	if (pOp->p4.ai != NULL && mem_is_json(value)) {
-		diag_set(ClientError, ER_UNSUPPORTED, "SQL",
-			 "slices of json values");
-		goto abort_due_to_error;
-	}
 
 	pOut = &aMem[pOp->p2];
 	/* Without P4 each step is a key, which takes one register. */

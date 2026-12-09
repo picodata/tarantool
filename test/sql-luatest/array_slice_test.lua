@@ -216,7 +216,7 @@ end
 
 -- An ANY value is checked when the chain runs, as for a key: a map gives
 -- NULL, and a value that cannot be subscripted is an error. JSON in an ANY
--- is checked in test_json.
+-- is checked in test_json_in_any.
 g.test_any = function()
     g.server:exec(function()
         local sql = [[SELECT v[2:3], v[2] FROM t WHERE id = 1;]]
@@ -366,34 +366,217 @@ g.test_not_sliceable = function()
     end)
 end
 
--- JSON cannot be sliced. A chain over a value known to be JSON is rejected
--- when the statement is compiled, and over JSON held by an ANY when it runs,
--- whatever the keys of the chain find.
-g.test_json = function()
+-- A slice of JSON counts positions as a JSON subscript does: from 0, and
+-- from the end for a negative one. Both bounds are included and clamped to
+-- the array, and the result is a JSON array.
+g.test_json_bounds = function()
     g.server:exec(function()
-        local msg = "SQL does not support slices of json values"
+        -- The JSON text of a value, or nil for NULL.
+        local function json_text(v)
+            return v ~= nil and tostring(v) or nil
+        end
         local cases = {
-            [=[SELECT CAST([1, 2] AS JSON)[0:1];]=],
-            [=[SELECT CAST({'a': [1, 2]} AS JSON)['a'][0:1];]=],
-            [=[SELECT CAST([[1, 2]] AS JSON)[0:0][0];]=],
-            [=[SELECT j[0:0] FROM t;]=],
-            [=[SELECT CAST(CAST([1, 2] AS JSON) AS ANY)[1:2];]=],
-            [=[SELECT CAST(CAST({'a': 1} AS JSON) AS ANY)['b'][1:2];]=],
-            [=[SELECT ([CAST([1, 2] AS JSON)][1])[1:1];]=],
+            {'[1:2]', '[20, 30]'},
+            {'[0:0]', '[10]'},
+            {'[0:3]', '[10, 20, 30, 40]'},
+            {'[-2:-1]', '[30, 40]'},
+            {'[-4:0]', '[10]'},
+            {'[1:-2]', '[20, 30]'},
+            {'[-9:1]', '[10, 20]'},
+            {'[2:9]', '[30, 40]'},
+            {'[2:1]', '[]'},
+            {'[-1:-2]', '[]'},
+            {'[4:9]', '[]'},
+            {'[-9:-5]', '[]'},
+            {"['1':'2']", '[20, 30]'},
+            {"['-1':'-1']", '[40]'},
+            {'[NULL:1]', nil},
+            {"['x':1]", nil},
+            {'[1.0:2]', nil},
         }
-        for _, sql in pairs(cases) do
-            local _, err = box.execute(sql)
-            t.assert_equals(err and err.message, msg, sql)
+        for _, c in pairs(cases) do
+            local sql = ('SELECT CAST([10, 20, 30, 40] AS JSON)%s;'):format(
+                c[1])
+            local res, err = box.execute(sql)
+            t.assert_equals(err, nil, sql)
+            t.assert_equals(json_text(res.rows[1][1]), c[2], sql)
         end
 
-        -- A key still works. An element of an ARRAY is not walked into as
-        -- JSON, so a slice of it gives NULL as of any element that is not
-        -- an array.
-        local sql = [=[SELECT CAST([1, 2] AS JSON)[1],
-                              [CAST([1, 2] AS JSON)][1][1:1];]=]
+        local sql = [=[SELECT CAST([] AS JSON)[0:0], CAST([] AS JSON)[-1:9];]=]
         local row = box.execute(sql).rows[1]
-        t.assert_equals(tostring(row[1]), '2')
-        t.assert_equals(row[2], nil)
+        t.assert_equals({json_text(row[1]), json_text(row[2])}, {'[]', '[]'})
+
+        -- The bounds are clamped after a negative one is counted from the
+        -- end, so the extreme values do not overflow.
+        local int64_min = -9223372036854775808LL
+        local int64_max = 9223372036854775807LL
+        local uint64_max = 18446744073709551615ULL
+        sql = [=[SELECT CAST([10, 20, 30] AS JSON)[?:?];]=]
+        cases = {
+            {{int64_min, int64_max}, '[10, 20, 30]'},
+            {{0, uint64_max}, '[10, 20, 30]'},
+            {{int64_min, int64_min}, '[]'},
+            {{int64_max, int64_max}, '[]'},
+            {{uint64_max, uint64_max}, '[]'},
+            {{int64_max, int64_min}, '[]'},
+        }
+        for _, c in pairs(cases) do
+            local res = box.execute(sql, c[1])
+            t.assert_equals(json_text(res.rows[1][1]), c[2],
+                            tostring(c[1][1]) .. ':' .. tostring(c[1][2]))
+        end
+    end)
+end
+
+-- A slice of JSON is a step of the chain like a key, and the steps after it
+-- see only the slice, counted from 0 again. A slice of an object or a scalar
+-- gives NULL, as a key that does not apply does.
+g.test_json_chain = function()
+    g.server:exec(function()
+        -- The JSON text of a value, or nil for NULL.
+        local function json_text(v)
+            return v ~= nil and tostring(v) or nil
+        end
+        local cases = {
+            {[=[CAST({'a': [1, 2, 3]} AS JSON)['a'][0:1]]=], '[1, 2]'},
+            {[=[CAST({'a': {'b': [1, 2, 3]}} AS JSON)['a']['b'][-1:-1]]=],
+             '[3]'},
+            {[=[CAST([10, 20, 30, 40] AS JSON)[1:3][0]]=], '20'},
+            {[=[CAST([10, 20, 30, 40] AS JSON)[1:2][-1]]=], '30'},
+            {[=[CAST([10, 20, 30, 40] AS JSON)[1:2][2]]=], nil},
+            {[=[CAST([10, 20, 30, 40] AS JSON)[1:2][-3]]=], nil},
+            {[=[CAST([10, 20, 30, 40] AS JSON)[1:3][1:5]]=], '[30, 40]'},
+            {[=[CAST([10, 20, 30, 40] AS JSON)[1:3][-1:-1]]=], '[40]'},
+            {[=[CAST([10, 20, 30, 40] AS JSON)[2:1][0:0]]=], '[]'},
+            {[=[CAST([[1, 2], [3, 4]] AS JSON)[1:1][0][0:0]]=], '[3]'},
+            {[=[CAST([{'a': 1}, {'a': 2}] AS JSON)[1:1][0]['a']]=], '2'},
+            {[=[(CAST([10, 20, 30] AS JSON)[1:2])[0]]=], '20'},
+            {[=[CAST({'a': 1} AS JSON)[0:1]]=], nil},
+            {[=[CAST({'a': 1} AS JSON)['a'][0:1]]=], nil},
+            {[=[CAST(1 AS JSON)[0:1]]=], nil},
+            {[=[CAST([1, 2] AS JSON)[0:1]['a']]=], nil},
+            {[=[CAST([1, 2] AS JSON)[0:1][0][0:0]]=], nil},
+            {[=[CAST({'a': [1, 2]} AS JSON)['b'][0:1]]=], nil},
+        }
+        for _, c in pairs(cases) do
+            local sql = ('SELECT %s;'):format(c[1])
+            local res, err = box.execute(sql)
+            t.assert_equals(err, nil, sql)
+            t.assert_equals(json_text(res.rows[1][1]), c[2], sql)
+        end
+    end)
+end
+
+-- The elements of a JSON slice are copied as they are, so they stay in
+-- normal form, and a present JSON null stays one.
+g.test_json_elements = function()
+    g.server:exec(function()
+        local sql = [=[SELECT v, v[0:5], v[1:4], v[1:1][0] IS NULL
+                       FROM (SELECT CAST([{'b': 1, 'a': [2]}, NULL, 'x', 1.5,
+                                          true, [{'d': 1, 'c': 2}]] AS JSON)
+                                    AS v);]=]
+        local row = box.execute(sql).rows[1]
+        t.assert_equals(tostring(row[2]), tostring(row[1]))
+        t.assert_equals(tostring(row[3]), '[null, "x", 1.5, true]')
+        t.assert_equals(row[4], false)
+
+        sql = [=[SELECT CAST([{'zz': 1, 'aa': 2, 'm': 3}] AS JSON)[0:0];]=]
+        row = box.execute(sql).rows[1]
+        t.assert_equals(tostring(row[1]), '[{"m": 3, "aa": 2, "zz": 1}]')
+    end)
+end
+
+-- A slice of JSON is JSON, and so is a key after it.
+g.test_json_types = function()
+    g.server:exec(function()
+        local exprs = {
+            [=[CAST([1, 2] AS JSON)[0:0]]=],
+            [=[CAST({'a': [1, 2]} AS JSON)['a'][0:0]]=],
+            [=[CAST([1, 2] AS JSON)[0:1][0]]=],
+            [=[(CAST([1, 2] AS JSON)[0:1])[0:0]]=],
+        }
+        for _, expr in pairs(exprs) do
+            local sql = ('SELECT %s, typeof(%s);'):format(expr, expr)
+            local res = box.execute(sql)
+            t.assert_equals(res.metadata[1].type, 'json', sql)
+            t.assert_equals(res.rows[1][2], 'json', sql)
+        end
+
+        local sql = [[SELECT id, j[1:1], typeof(j[1:1]) FROM t ORDER BY id;]]
+        local res = box.execute(sql)
+        t.assert_equals(res.metadata[2].type, 'json')
+        t.assert_equals(res.rows[1][2], nil)
+        t.assert_equals(tostring(res.rows[2][2]), '[2]')
+        t.assert_equals(res.rows[2][3], 'json')
+        t.assert_equals(res.rows[3][2], nil)
+    end)
+end
+
+-- The result can be stored into a JSON column.
+g.test_json_store = function()
+    g.server:exec(function()
+        box.execute([[INSERT INTO t (id, j) SELECT 4, j[1:1] FROM t
+                      WHERE id = 2;]])
+        local res = box.execute([[SELECT j FROM t WHERE id = 4;]])
+        t.assert_equals(tostring(res.rows[1][1]), '[2]')
+        box.execute([[UPDATE t SET j = j[1:9] WHERE id = 4;]])
+        res = box.execute([[SELECT j FROM t WHERE id = 4;]])
+        t.assert_equals(tostring(res.rows[1][1]), '[]')
+        box.execute([[DELETE FROM t WHERE id = 4;]])
+    end)
+end
+
+-- JSON held by an ANY or by a parameter is sliced as JSON. The slice is ANY,
+-- since the value is not known until the statement runs.
+g.test_json_in_any = function()
+    g.server:exec(function()
+        -- The expression and the text of the result, or nil for NULL.
+        local cases = {
+            {[=[CAST(CAST([1, 2] AS JSON) AS ANY)[0:0]]=], '[1]'},
+            {[=[CAST(CAST({'a': [1, 2]} AS JSON) AS ANY)['a'][1:1]]=], '[2]'},
+            {[=[CAST(CAST({'a': 1} AS JSON) AS ANY)['b'][0:1]]=], nil},
+            {[=[([CAST([1, 2, 3] AS JSON)][1])[-2:-1]]=], '[2, 3]'},
+            {[=[([CAST([1, 2, 3] AS JSON)][1])[1:2][0:0]]=], '[2]'},
+            {[=[([CAST([1, 2, 3] AS JSON)][1])[NULL:1]]=], nil},
+        }
+        for _, c in pairs(cases) do
+            local sql = ('SELECT %s, typeof(%s);'):format(c[1], c[1])
+            local res, err = box.execute(sql)
+            t.assert_equals(err, nil, sql)
+            t.assert_equals(res.metadata[1].type, 'any', sql)
+            local v = res.rows[1][1]
+            t.assert_equals(v ~= nil and tostring(v) or nil, c[2], sql)
+            t.assert_equals(res.rows[1][2], c[2] and 'json' or 'NULL', sql)
+        end
+
+        local v = box.execute([=[SELECT CAST([1, 2] AS JSON);]=]).rows[1][1]
+        local res = box.execute([=[SELECT ?[0:0], CAST(? AS JSON)[1:1];]=],
+                                {v, v})
+        t.assert_equals(res.metadata[1].type, 'any')
+        t.assert_equals(res.metadata[2].type, 'json')
+        t.assert_equals({tostring(res.rows[1][1]), tostring(res.rows[1][2])},
+                        {'[1]', '[2]'})
+
+        -- The value is checked when it is stored: JSON is not an ARRAY.
+        local _, err = box.execute([=[INSERT INTO t (id, a)
+                                      SELECT 4, ?[0:0];]=], {v})
+        t.assert_equals(err and err.message, "Type mismatch: can not " ..
+                        "convert json([1]) to array")
+    end)
+end
+
+-- A chain over rows follows what each row holds: an ARRAY counts from 1 and
+-- gives an ARRAY, and JSON counts from 0 and gives JSON.
+g.test_json_mixed_rows = function()
+    g.server:exec(function()
+        box.execute([=[INSERT INTO t (id, v) VALUES (4, [10, 20, 30]),
+                       (5, CAST([10, 20, 30] AS JSON));]=])
+        local res = box.execute([[SELECT v[1:2], typeof(v[1:2]) FROM t
+                                  WHERE id > 3 ORDER BY id;]])
+        t.assert_equals(res.rows[1], {{10, 20}, 'array'})
+        t.assert_equals(tostring(res.rows[2][1]), '[20, 30]')
+        t.assert_equals(res.rows[2][2], 'json')
+        box.execute([[DELETE FROM t WHERE id > 3;]])
     end)
 end
 
