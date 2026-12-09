@@ -3897,7 +3897,11 @@ iproto_ssl_cert_get_user(uint32_t *user_len)
 		return NULL;
 	}
 
-	X509_NAME *subject = X509_get_subject_name(cert);
+	/*
+	 * OpenSSL 4 returns a const name, while 1.1 takes a mutable
+	 * one in X509_NAME_get_index_by_NID(): follow the library.
+	 */
+	auto *subject = X509_get_subject_name(cert);
 	if (!subject) {
 		say_warn_ratelimited("cannot get subject from ssl certificate");
 		X509_free(cert);
@@ -3910,13 +3914,13 @@ iproto_ssl_cert_get_user(uint32_t *user_len)
 		X509_free(cert);
 		return NULL;
 	}
-	X509_NAME_ENTRY *entry = X509_NAME_get_entry(subject, idx);
+	const X509_NAME_ENTRY *entry = X509_NAME_get_entry(subject, idx);
 	if (!entry) {
 		say_warn_ratelimited("cannot get CN from ssl certificate: X509_NAME_get_entry failed");
 		X509_free(cert);
 		return NULL;
 	}
-	ASN1_STRING *cn_asn1 = X509_NAME_ENTRY_get_data(entry);
+	const ASN1_STRING *cn_asn1 = X509_NAME_ENTRY_get_data(entry);
 	if (!cn_asn1) {
 		say_warn_ratelimited("cannot get CN from ssl certificate: X509_NAME_ENTRY_get_data failed");
 		X509_free(cert);
