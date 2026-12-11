@@ -93,11 +93,19 @@ end
 
 -- An instruction that waits gets the wait samples: about 99 in a second of
 -- the wait. The other instructions get none.
+--
+-- The kernel does not queue the signals of a timer. When the timer expires
+-- again before the thread gets its older signal, the expiration is lost.
+-- This occurs when the thread gets no CPU for more than 10 ms, for example
+-- in a CI job on a loaded CPU. Such a job gave 18 of about 49 samples. For
+-- this reason, the lower bound is small: the tests check where the samples
+-- go, not their exact count.
 g.test_wait = function()
     g.server:exec(function()
         local nap, other = _G.wait_samples([['mode': 'wait_samples']],
                                         [[SELECT nap(0.5e0);]])
-        t.assert_ge(nap, 20)
+        -- About 49 samples.
+        t.assert_ge(nap, 5)
         t.assert_le(nap, 80)
         t.assert_equals(other, 0)
     end)
@@ -109,10 +117,12 @@ g.test_wait_sum = function()
     g.server:exec(function()
         local nap = _G.wait_samples([['mode': 'wait_samples', 'runs': 3]],
                                  [[SELECT nap(0.2e0);]])
-        t.assert_ge(nap, 30)
+        -- About 59 samples.
+        t.assert_ge(nap, 5)
         nap = _G.wait_samples([['mode': 'wait_samples']],
                            [[SELECT nap(0.2e0) FROM t;]])
-        t.assert_ge(nap, 30)
+        -- About 59 samples.
+        t.assert_ge(nap, 5)
     end)
 end
 
