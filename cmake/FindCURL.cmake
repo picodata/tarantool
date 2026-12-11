@@ -17,22 +17,13 @@
 #   CURL_VERSION_STRING - the version of curl found (since CMake 2.8.8)
 
 if(BUILD_STATIC)
-    set(CURL_LIB_NAME libcurl.a)
-    set(NGHTTP2_LIB_NAME libnghttp2.a)
+    # Prefer the static libcurl, but fall back to the shared one: a
+    # distribution can have no libcurl.a (Arch Linux mostly provides shared
+    # libraries).
+    set(CURL_LIB_NAMES libcurl.a curl)
 else()
-    set(CURL_LIB_NAME curl)
-    set(NGHTTP2_LIB_NAME nghttp2)
+    set(CURL_LIB_NAMES curl)
 endif()
-
-# Always links pthread and dl dynamically.
-set(PTHREAD_LIB_NAME pthread)
-set(DL_LIB_NAME dl)
-
-# Curl may be linked with optional or target-dependent libraries,
-# search for them and add to dependicies if found.
-find_library(NGHTTP2_LIBRARY NAMES ${NGHTTP2_LIB_NAME})
-find_library(PTHREAD_LIBRARY NAMES ${PTHREAD_LIB_NAME})
-#find_library(DL_LIBRARY NAMES ${DL_LIB_NAME})
 
 if(DEFINED CURL_ROOT)
     set(CURL_FIND_OPTS NO_CMAKE NO_CMAKE_SYSTEM_PATH)
@@ -54,7 +45,7 @@ mark_as_advanced(CURL_INCLUDE_DIR)
 
 # Look for the library (sorted from most current/relevant entry to least).
 find_library(CURL_LIBRARY NAMES
-    ${CURL_LIB_NAME}
+    ${CURL_LIB_NAMES}
   # Windows MSVC prebuilts:
     curllib
     libcurl_imp
@@ -86,18 +77,14 @@ FIND_PACKAGE_HANDLE_STANDARD_ARGS(CURL
 if(CURL_FOUND)
   set(CURL_LIBRARIES ${CURL_LIBRARY})
   set(CURL_LIBRARIES ${CURL_LIBRARIES} ${OPENSSL_LIBRARIES})
-  if(BUILD_STATIC)
-    # In case of a static build we have to add curl dependencies.
-    set(CURL_LIBRARIES ${CURL_LIBRARIES} ${ZLIB_LIBRARIES})
-    if(NOT "${NGHTTP2_LIBRARY}" STREQUAL "NGHTTP2_LIBRARY-NOTFOUND")
-      set(CURL_LIBRARIES ${CURL_LIBRARIES} ${NGHTTP2_LIBRARY})
-    endif()
-    if(NOT "${PTHREAD_LIBRARY}" STREQUAL "PTHREAD_LIBRARY-NOTFOUND")
-      set(CURL_LIBRARIES ${CURL_LIBRARIES} ${PTHREAD_LIBRARY})
-    endif()
-    if(NOT "${DL_LIBRARY}" STREQUAL "DL_LIBRARY-NOTFOUND")
-      set(CURL_LIBRARIES ${CURL_LIBRARIES} ${DL_LIBRARY})
-    endif()
+  if(CURL_LIBRARY MATCHES "\\.a$")
+    # A static libcurl needs all its dependencies on the link line. Their set
+    # is different in each distribution, thus take it from pkg-config.
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(CURL_DEPS REQUIRED libcurl)
+    separate_arguments(CURL_DEPS_STATIC_LDFLAGS)
+    list(REMOVE_ITEM CURL_DEPS_STATIC_LDFLAGS -lcurl)
+    set(CURL_LIBRARIES ${CURL_LIBRARIES} ${CURL_DEPS_STATIC_LDFLAGS})
   endif()
   set(CURL_INCLUDE_DIRS ${CURL_INCLUDE_DIR})
   set(CMAKE_REQUIRED_LIBRARIES ${CURL_LIBRARIES})
