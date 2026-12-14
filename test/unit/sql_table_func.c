@@ -206,7 +206,7 @@ main(void)
 	memory_init();
 	fiber_init(fiber_c_invoke);
 	coll_init();
-	plan(86);
+	plan(104);
 	struct sql_table_func_ops saved = ops;
 #define CHECK_REQUIRED(method) do { \
 	ops = saved; \
@@ -353,6 +353,43 @@ main(void)
 	   "JSON_EACH reaches the end of an array");
 	is(row, NULL, "there is no row after the last element of an array");
 	each->ops->close(ctx);
+	ctx = NULL;
+	const struct sql_table_func_def *elements =
+		sql_table_func_find("JSON_ARRAY_ELEMENTS", 19, false);
+	is(elements->ops->open(args, args + 2, &ctx), -1,
+	   "invalid JSON_ARRAY_ELEMENTS argument");
+	is(elements->ops->open(json_args, json_args + 5, &ctx), -1,
+	   "JSON_ARRAY_ELEMENTS rejects a JSON scalar");
+	is(ctx, NULL, "failed JSON_ARRAY_ELEMENTS open leaves ctx empty");
+	/* A JSON object: ext8 of length 1 with an empty map. */
+	static const char object_args[] = "\x91\xc7\x01\x14\x80";
+	is(elements->ops->open(object_args, object_args + 5, &ctx), -1,
+	   "JSON_ARRAY_ELEMENTS rejects a JSON object");
+	is(ctx, NULL, "ctx is empty after the open of a JSON object");
+	is(elements->ops->open(array_args, array_args + 7, &ctx), 0,
+	   "JSON_ARRAY_ELEMENTS opens a JSON array");
+	is(elements->ops->next(ctx, &row, &row_end), 0,
+	   "JSON_ARRAY_ELEMENTS reads a row");
+	/* A row is an array of one JSON value: fixext1 of the type MP_JSON. */
+	is(row_end - row, 4, "a row is an array of one small JSON value");
+	is((unsigned char)row[0], 0x91, "a row is a MsgPack array");
+	is((unsigned char)row[2], MP_JSON, "the element has the JSON type");
+	is((unsigned char)row[3], 0x0a, "the first element is 10");
+	is(elements->ops->next(ctx, &row, &row_end), 0,
+	   "JSON_ARRAY_ELEMENTS reads the second row");
+	is((unsigned char)row[3], 0x14, "the second element is 20");
+	is(elements->ops->next(ctx, &row, &row_end), 0,
+	   "JSON_ARRAY_ELEMENTS reaches the end");
+	is(row, NULL, "there is no row after the last element");
+	elements->ops->close(ctx);
+	/* NULL: an array of one nil. */
+	static const char null_args[] = "\x91\xc0";
+	is(elements->ops->open(null_args, null_args + 2, &ctx), 0,
+	   "JSON_ARRAY_ELEMENTS opens NULL");
+	is(elements->ops->next(ctx, &row, &row_end), 0,
+	   "JSON_ARRAY_ELEMENTS reaches the end of NULL");
+	is(row, NULL, "NULL gives no rows");
+	elements->ops->close(ctx);
 	check_generate_series_open();
 	is(live_contexts, 0, "all iterator contexts released");
 	space_cache_destroy();

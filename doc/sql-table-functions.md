@@ -25,6 +25,7 @@ memory, so a large range can be read with `LIMIT`.
 | `JSON_EACH(object)` | `KEY STRING`, `VALUE JSON`, pairs from a JSON object |
 | `JSON_EACH(array)` | `KEY STRING`, `VALUE JSON`, the elements of a JSON array with their indexes |
 | `JSON_EACH(scalar)` | `KEY STRING`, `VALUE JSON`, one row with a `NULL` key and the JSON scalar or JSON `null` |
+| `JSON_ARRAY_ELEMENTS(array)` | `VALUE JSON`, the elements of a JSON array |
 
 `GENERATE_SERIES` gives an `INTEGER` or a `DECIMAL` series. An `INTEGER`
 series takes two integers that fit in `int64` and includes both bounds. For
@@ -151,6 +152,25 @@ SELECT * FROM JSON_EACH(CAST(5 AS JSON));
 SELECT * FROM JSON_EACH(JSON_NULL());
 -- KEY = NULL, VALUE = null, a JSON value
 ```
+
+`JSON_ARRAY_ELEMENTS` reads the top-level elements of a JSON array and
+gives one `VALUE JSON` column, as `json_array_elements` does in
+PostgreSQL. It does not expand a nested array or object. The argument
+must be a JSON array: an object, a scalar and a JSON `null` are errors.
+`NULL` and an empty array give no rows. A SQL `ARRAY` requires an
+explicit `CAST(... AS JSON)`, as for `JSON_EACH`.
+
+```sql
+SELECT * FROM JSON_ARRAY_ELEMENTS(CAST([10, 20, null] AS JSON));
+-- VALUE = 10
+-- VALUE = 20
+-- VALUE = null, a JSON value
+```
+
+An argument that is not an array stops the whole query, also on the right of a
+`LEFT JOIN`. A slice of a JSON value that is not an array is `NULL`, so
+`JSON_ARRAY_ELEMENTS(t.doc[0:-1])` gives no rows for such a value in a `JSON`
+column.
 
 The final query result follows the usual SQL ordering rules. Use `ORDER BY`
 when its order matters, including when reading a JSON object.
@@ -537,7 +557,8 @@ An array constructor's length is known without evaluating its elements:
 largest one. A range size is calculated for integer and
 decimal literals, including their sign and a literal step. When the size is
 unknown, which includes each `DATETIME` series, the estimate is 100 rows for
-`UNNEST` and `JSON_EACH`, and 1000 for `GENERATE_SERIES`. Even a constant
+`UNNEST`, `JSON_EACH` and `JSON_ARRAY_ELEMENTS`, and 1000 for
+`GENERATE_SERIES`. Even a constant
 JSON `CAST` uses the default estimate, since the cast is not evaluated at
 this stage.
 

@@ -237,7 +237,7 @@ inside storage, and out through a renderer. Tests are in
 | [lua-tuple-field](#lua-tuple-field) | accept | `msgpackffi` `ext_decoder[MP_JSON]` | anyone who can read a tuple |
 | [lua-decode-unchecked](#lua-decode-unchecked) | accept | `msgpack.decode_unchecked()`, `msgpackffi.decode()` | Lua, unguarded by name |
 | [sql-json-text](#sql-json-text) | normalize | `tnt_json_parse()`, `mem_set_json_text()` | anyone who can run SQL |
-| [table-function-iterators](#table-function-iterators) | accept | `unnest_next()`, `json_each_next()` | SQL expressions |
+| [table-function-iterators](#table-function-iterators) | accept | `unnest_next()`, `json_iter_next()` | SQL expressions |
 | [sql-cast-container](#sql-cast-container) | normalize | `mem_set_json_normalized()` | anyone who can run SQL |
 | [c-return](#c-return) | accept | `port_c_get_vdbemem()` | a module |
 | [tuple-from-raw-bytes](#tuple-from-raw-bytes) | reject | `tuple_new_checked()` | Lua, through merger or xlog |
@@ -478,13 +478,15 @@ there is no author's order to keep and no caller who could have sorted it.
 Tests: `json_cast` group.
 
 <a id="table-function-iterators"></a>
-#### table-function-iterators: UNNEST and JSON_EACH
+#### table-function-iterators: UNNEST, JSON_EACH and JSON_ARRAY_ELEMENTS
 
 **Accept**, on [closure](#closure). The iterators in `src/box/sql/func.c`
 read arguments serialized from SQL `Mem` values. Those values have already
 crossed the SQL input perimeter. `UNNEST` copies SQL array elements unchanged,
-including nested JSON. For a JSON array, `UNNEST` wraps each inner element;
-`JSON_EACH` wraps each object value, each array element and a scalar. Both use
+including nested JSON. For a JSON array, `UNNEST` wraps each inner element.
+`JSON_EACH` and `JSON_ARRAY_ELEMENTS` have one iterator, `json_iter_next()`:
+it wraps each object value, each array element and, for `JSON_EACH`, a JSON
+scalar. Both iterators use
 `json_norm_from_trusted()` and `mp_encode_json()`: a subtree of a normalized
 value remains normalized. They do not normalize again. A JSON null element
 remains JSON, not SQL NULL.
@@ -492,7 +494,8 @@ remains JSON, not SQL NULL.
 Tests: `test/sql-luatest/table_func_test.lua`, `test_unnest_json_array`,
 `test_json_each_after_unnest_json_array`, `test_json_each_array`,
 `test_json_each_array_after_unnest`, `test_json_each_scalar`,
-`test_json_each_mixed_column`, `test_null_counts`.
+`test_json_each_mixed_column`, `test_json_array_elements`,
+`test_json_array_elements_of_column`, `test_null_counts`.
 
 ### From a compiled module
 

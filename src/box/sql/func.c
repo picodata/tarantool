@@ -360,9 +360,12 @@ unnest_estimate_rows(struct ExprList *args)
 	return rows;
 }
 
-/** Estimate the row count without evaluating the JSON expression. */
+/**
+ * Estimate the row count of a function that reads a JSON value, without
+ * evaluating the expression.
+ */
 static uint64_t
-json_each_estimate_rows(struct ExprList *args)
+json_iter_estimate_rows(struct ExprList *args)
 {
 	return sqlExprSkipCollate(args->a[0].pExpr)->op == TK_NULL ? 0 : 100;
 }
@@ -967,14 +970,19 @@ static const struct field_def unnest_fields[] = {
 	},
 };
 
-/** Iterator state of json_each(json). */
-struct json_each_ctx {
+/** Iterator state of json_each(json) and json_array_elements(json). */
+struct json_iter_ctx {
 	/** Next object key, array element or scalar to return. */
 	const char *next;
 	/** Number of key-value pairs, elements or scalars left to return. */
 	uint32_t left;
 	/** Type of the JSON argument: MP_MAP, MP_ARRAY or of a scalar. */
 	enum mp_type json_type;
+	/**
+	 * True if a row starts with the key. A row of json_array_elements
+	 * has only the value.
+	 */
+	bool with_key;
 	/** Index of the next element of an array, from 0. */
 	uint32_t index;
 	/** Reusable MsgPack row buffer. */
@@ -984,78 +992,90 @@ struct json_each_ctx {
 };
 
 /**
- * Open a json_each iterator. The argument is NULL, which gives no rows, or
- * any JSON value.
+ * Report an error of the JSON iterator of the function @a name. The
+ * message starts with the name, and @a what completes it.
  */
 static int
-json_each_open(const char *args, const char *args_end, void **ctx)
+json_iter_arg_error(const char *name, const char *what)
 {
-	if (args >= args_end || mp_typeof(*args) != MP_ARRAY) {
-		diag_set(ClientError, ER_PROC_C,
-			 "json_each expects arguments array");
-		return -1;
-	}
-	uint32_t argc = mp_decode_array(&args);
-	if (argc != 1) {
-		diag_set(ClientError, ER_PROC_C,
-			 "json_each expects 1 argument");
-		return -1;
-	}
-	if (args >= args_end) {
-		diag_set(ClientError, ER_PROC_C,
-			 "json_each got invalid arguments");
-		return -1;
-	}
+	/* The longest message: the name of json_array_elements and its text. */
+	char message[80];
+	snprintf(message, sizeof(message), "%s %s", name, what);
+	diag_set(ClientError, ER_PROC_C, message);
+	return -1;
+}
+
+/**
+ * Open a JSON iterator. The argument is NULL, which gives no rows, or a
+ * JSON array. With @a with_key, the function is json_each: any other JSON
+ * value is accepted also, and each row starts with the key. Without it,
+ * the function is json_array_elements.
+ */
+static int
+json_iter_open(const char *args, const char *args_end, void **ctx,
+	       bool with_key)
+{
+	const char *name = with_key ? "json_each" : "json_array_elements";
+	if (args >= args_end || mp_typeof(*args) != MP_ARRAY)
+		return json_iter_arg_error(name, "expects arguments array");
+	if (mp_decode_array(&args) != 1)
+		return json_iter_arg_error(name, "expects 1 argument");
 	const char *arg_end = args;
-	if (mp_check(&arg_end, args_end) != 0 || arg_end != args_end) {
-		diag_set(ClientError, ER_PROC_C,
-			 "json_each got invalid arguments");
-		return -1;
-	}
+	if (args >= args_end || mp_check(&arg_end, args_end) != 0 ||
+	    arg_end != args_end)
+		return json_iter_arg_error(name, "got invalid arguments");
+	const char *expected = with_key ? "expects json argument" :
+					  "expects json array argument";
 	enum mp_type type = mp_typeof(*args);
-	if (type != MP_EXT && type != MP_NIL) {
-		diag_set(ClientError, ER_PROC_C,
-			 "json_each expects json argument");
-		return -1;
+	if (type != MP_EXT && type != MP_NIL)
+		return json_iter_arg_error(name, expected);
+	const char *next = NULL;
+	uint32_t left = 0;
+	enum mp_type json_type = MP_NIL;
+	if (type == MP_EXT) {
+		uint32_t len;
+		next = mp_decode_json(&args, &len);
+		if (next == NULL)
+			return json_iter_arg_error(name, expected);
+		json_type = mp_typeof(*next);
+		if (!with_key && json_type != MP_ARRAY)
+			return json_iter_arg_error(name, expected);
+		if (json_type == MP_ARRAY)
+			left = mp_decode_array(&next);
+		else if (json_type == MP_MAP)
+			left = mp_decode_map(&next);
+		else
+			left = 1;
 	}
-	struct json_each_ctx *state = xmalloc(sizeof(*state));
-	state->next = NULL;
-	state->left = 0;
-	state->json_type = MP_NIL;
+	struct json_iter_ctx *state = xmalloc(sizeof(*state));
+	state->next = next;
+	state->left = left;
+	state->json_type = json_type;
+	state->with_key = with_key;
 	state->index = 0;
 	state->row = NULL;
 	state->row_capacity = 0;
-	if (type == MP_EXT) {
-		uint32_t len;
-		const char *inner = mp_decode_json(&args, &len);
-		if (inner == NULL) {
-			free(state);
-			diag_set(ClientError, ER_PROC_C,
-				 "json_each expects json argument");
-			return -1;
-		}
-		state->json_type = mp_typeof(*inner);
-		if (state->json_type == MP_ARRAY)
-			state->left = mp_decode_array(&inner);
-		else if (state->json_type == MP_MAP)
-			state->left = mp_decode_map(&inner);
-		else
-			state->left = 1;
-		state->next = inner;
-	}
 	*ctx = state;
 	return 0;
 }
 
+/** Open a json_each iterator. */
+static int
+json_each_open(const char *args, const char *args_end, void **ctx)
+{
+	return json_iter_open(args, args_end, ctx, true);
+}
+
 /**
- * Return the next json_each row: a key of an object with its value, the
- * index of an element of an array with the element, or NULL with a scalar.
- * The index is the text of the number, as it must be a STRING.
+ * Return the next row of a JSON iterator: a key of an object with its
+ * value, the index of an element of an array with the element, NULL with a
+ * scalar, or only the element. The index is the text of the number, as it
+ * must be a STRING.
  */
 static int
-json_each_next(void *ctx, const char **row, const char **row_end)
+json_iter_next(void *ctx, const char **row, const char **row_end)
 {
-	struct json_each_ctx *state = ctx;
+	struct json_iter_ctx *state = ctx;
 	if (state->left == 0) {
 		*row = NULL;
 		*row_end = NULL;
@@ -1065,7 +1085,7 @@ json_each_next(void *ctx, const char **row, const char **row_end)
 	const char *key = NULL;
 	/* The text of the largest uint32_t with a final NUL. */
 	char index[11];
-	if (state->json_type == MP_ARRAY) {
+	if (state->with_key && state->json_type == MP_ARRAY) {
 		key = index;
 		key_len = snprintf(index, sizeof(index), "%u",
 				   state->index++);
@@ -1076,49 +1096,52 @@ json_each_next(void *ctx, const char **row, const char **row_end)
 	mp_next(&state->next);
 	size_t value_size = state->next - value;
 	if (value_size > UINT32_MAX) {
-		diag_set(ClientError, ER_PROC_C,
-			 "json_each got too large json value");
-		return -1;
+		const char *name = state->with_key ?
+				   "json_each" : "json_array_elements";
+		return json_iter_arg_error(name, "got too large json value");
 	}
 	/* A trusted SQL JSON subtree remains in normal form.
 	 * See doc/json-perimeter.md#table-function-iterators.
 	 */
 	struct json_norm norm = json_norm_from_trusted(value, value_size);
-	size_t row_size = mp_sizeof_array(2) + mp_sizeof_json(norm) +
-			  (key != NULL ? mp_sizeof_str(key_len) :
-			   mp_sizeof_nil());
+	size_t row_size = mp_sizeof_array(state->with_key ? 2 : 1) +
+			  mp_sizeof_json(norm);
+	if (key != NULL)
+		row_size += mp_sizeof_str(key_len);
+	else if (state->with_key)
+		row_size += mp_sizeof_nil();
 	if (row_size > state->row_capacity) {
 		state->row = xrealloc(state->row, row_size);
 		state->row_capacity = row_size;
 	}
-	char *pos = mp_encode_array(state->row, 2);
+	char *pos = mp_encode_array(state->row, state->with_key ? 2 : 1);
 	if (key != NULL)
 		pos = mp_encode_str(pos, key, key_len);
-	else
+	else if (state->with_key)
 		pos = mp_encode_nil(pos);
 	pos = mp_encode_json(pos, norm);
 	assert(pos == state->row + row_size);
 	*row = state->row;
-	*row_end = state->row + row_size;
+	*row_end = pos;
 	state->left--;
 	return 0;
 }
 
-/** Close a json_each iterator. */
+/** Close a JSON iterator. */
 static void
-json_each_close(void *ctx)
+json_iter_close(void *ctx)
 {
-	struct json_each_ctx *state = ctx;
+	struct json_iter_ctx *state = ctx;
 	free(state->row);
 	free(state);
 }
 
 static const struct sql_table_func_ops json_each_ops = {
 	.resolve_schema = json_each_resolve_schema,
-	.estimate_rows = json_each_estimate_rows,
+	.estimate_rows = json_iter_estimate_rows,
 	.open = json_each_open,
-	.next = json_each_next,
-	.close = json_each_close,
+	.next = json_iter_next,
+	.close = json_iter_close,
 };
 
 static const struct field_def json_each_fields[] = {
@@ -1128,6 +1151,40 @@ static const struct field_def json_each_fields[] = {
 		.is_nullable = true,
 		.nullable_action = ON_CONFLICT_ACTION_DEFAULT,
 	},
+	{
+		.type = FIELD_TYPE_JSON,
+		.name = (char *)"VALUE",
+		.is_nullable = false,
+		.nullable_action = ON_CONFLICT_ACTION_DEFAULT,
+	},
+};
+
+/** Set the fixed value type of json_array_elements. */
+static int
+json_array_elements_resolve_schema(struct ExprList *args,
+				   struct field_def *fields)
+{
+	(void)args;
+	fields[0].type = FIELD_TYPE_JSON;
+	return 0;
+}
+
+/** Open a json_array_elements iterator. */
+static int
+json_array_elements_open(const char *args, const char *args_end, void **ctx)
+{
+	return json_iter_open(args, args_end, ctx, false);
+}
+
+static const struct sql_table_func_ops json_array_elements_ops = {
+	.resolve_schema = json_array_elements_resolve_schema,
+	.estimate_rows = json_iter_estimate_rows,
+	.open = json_array_elements_open,
+	.next = json_iter_next,
+	.close = json_iter_close,
+};
+
+static const struct field_def json_array_elements_fields[] = {
 	{
 		.type = FIELD_TYPE_JSON,
 		.name = (char *)"VALUE",
@@ -1159,6 +1216,13 @@ static const struct sql_table_func_def sql_builtin_table_funcs[] = {
 		.fields = json_each_fields,
 		.field_count = nelem(json_each_fields),
 		.ops = &json_each_ops,
+	},
+	{
+		.name = "JSON_ARRAY_ELEMENTS",
+		.param_count = 1,
+		.fields = json_array_elements_fields,
+		.field_count = nelem(json_array_elements_fields),
+		.ops = &json_array_elements_ops,
 	},
 };
 
