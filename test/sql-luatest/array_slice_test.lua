@@ -580,6 +580,71 @@ g.test_json_mixed_rows = function()
     end)
 end
 
+-- A chain walks into JSON held by an ARRAY or a MAP and slices it as JSON. It
+-- gives what it gives with the JSON taken out in parentheses first.
+g.test_json_in_container = function()
+    g.server:exec(function()
+        -- The value, the steps down to JSON, the steps in JSON, and the text
+        -- of the result, or nil for NULL.
+        local cases = {
+            {'[CAST([1, 2, 3] AS JSON)]', '[1]', '[0:1]', '[1, 2]'},
+            {'[CAST([1, 2, 3] AS JSON)]', '[1]', '[-2:-1]', '[2, 3]'},
+            {'[CAST([1, 2, 3] AS JSON)]', '[1]', '[1:2][0]', '2'},
+            {'[CAST([1, 2, 3] AS JSON)]', '[1]', '[1:2][1:1]', '[3]'},
+            {'[CAST([1, 2, 3] AS JSON)]', '[1]', '[5:9]', '[]'},
+            {'[CAST([1, 2, 3] AS JSON)]', '[1]', '[NULL:1]', nil},
+            {'[CAST([1, 2, 3] AS JSON)]', '[2]', '[0:1]', nil},
+            {'[CAST([1, 2, 3] AS JSON)]', '[1:1][1]', '[0:1]', '[1, 2]'},
+            {'[CAST([1, 2, 3] AS JSON)]', '[2:2][1]', '[0:1]', nil},
+            {"[CAST({'a': 1} AS JSON)]", '[1]', '[0:1]', nil},
+            {"[CAST({'a': 1} AS JSON)]", '[1]', "['b'][0:1]", nil},
+            {"[CAST({'a': [1, 2]} AS JSON)]", '[1]', "['a'][1:1]", '[2]'},
+            {"{'a': CAST({'b': [1]} AS JSON)}", "['a']", "['b'][0:0]", '[1]'},
+        }
+        for _, c in pairs(cases) do
+            local chain = c[1] .. c[2] .. c[3]
+            local parens = '(' .. c[1] .. c[2] .. ')' .. c[3]
+            for _, expr in pairs({chain, parens}) do
+                local sql = ('SELECT %s, typeof(%s);'):format(expr, expr)
+                local res, err = box.execute(sql)
+                t.assert_equals(err, nil, sql)
+                t.assert_equals(res.metadata[1].type, 'any', sql)
+                local v = res.rows[1][1]
+                t.assert_equals(v ~= nil and tostring(v) or nil, c[4], sql)
+                t.assert_equals(res.rows[1][2], c[4] and 'json' or 'NULL', sql)
+            end
+        end
+    end)
+end
+
+-- A slice of an ARRAY that holds JSON is a slice of the ARRAY: it counts from
+-- 1, and only a step into an element of it is a step into JSON.
+g.test_json_in_window = function()
+    g.server:exec(function()
+        -- The JSON text of a value, or nil for NULL.
+        local function json_text(v)
+            return v ~= nil and tostring(v) or nil
+        end
+        local cases = {
+            {'[1:1][1][0]', '1'},
+            {'[1:2][2][0]', '3'},
+            {'[2:2][1][-1]', '4'},
+            {'[1:2][2:2][1][0]', '3'},
+            {'[1:2][0]', nil},
+            {'[1:2][-1]', nil},
+            {'[3:2][1]', nil},
+            {'[3:2][1][0]', nil},
+        }
+        for _, c in pairs(cases) do
+            local sql = ('SELECT [CAST([1, 2] AS JSON), ' ..
+                         'CAST([3, 4] AS JSON)]%s;'):format(c[1])
+            local res, err = box.execute(sql)
+            t.assert_equals(err, nil, sql)
+            t.assert_equals(json_text(res.rows[1][1]), c[2], sql)
+        end
+    end)
+end
+
 -- A slice of an ARRAY is an ARRAY, and so is a slice of that. Any other chain
 -- that does not start from JSON is ANY, since what a key or an ANY leads to is
 -- not known until the statement runs. Parentheses do not change the type.

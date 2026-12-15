@@ -2120,6 +2120,64 @@ g.test_subscript_object_integer_key = function()
     end)
 end
 
+-- A chain walks into JSON held by a map or an array, at any depth, and gives
+-- what it gives with the JSON taken out in parentheses first. The map and the
+-- array keep their own keys and 1-based positions.
+g.test_subscript_json_in_container = function()
+    g.server:exec(function()
+        -- The container, the keys down to JSON, the keys in JSON, and the
+        -- text of the result, or nil for SQL NULL.
+        local cases = {
+            {'[CAST([1, 2] AS JSON)]', '[1]', '[0]', '1'},
+            {'[CAST([1, 2] AS JSON)]', '[1]', '[-1]', '2'},
+            {'[CAST([1, 2] AS JSON)]', '[1]', '[2]', nil},
+            {'[CAST([1, 2] AS JSON)]', '[1]', "['a']", nil},
+            {'[CAST([1, 2] AS JSON)]', '[0]', '[0]', nil},
+            {'[CAST([1, 2] AS JSON)]', '[2]', '[0]', nil},
+            {'[CAST([[1, 2], [3]] AS JSON)]', '[1]', '[0][1]', '2'},
+            {"[CAST({'a': [5, 6]} AS JSON)]", '[1]', "['a'][0]", '5'},
+            {"[CAST({'a': null} AS JSON)]", '[1]', "['a']", 'null'},
+            {"[CAST({'a': null} AS JSON)]", '[1]', "['a']['b']", nil},
+            {'[CAST(1 AS JSON)]', '[1]', '[0]', nil},
+            {"{'a': CAST({'b': 1} AS JSON)}", "['a']", "['b']", '1'},
+            {"{'a': CAST({'1': 7} AS JSON)}", "['a']", '[1]', '7'},
+            {"[[0, {'a': CAST([8] AS JSON)}]]", "[1][2]['a']", '[0]', '8'},
+        }
+        for _, c in pairs(cases) do
+            local chain = c[1] .. c[2] .. c[3]
+            local parens = '(' .. c[1] .. c[2] .. ')' .. c[3]
+            for _, expr in pairs({chain, parens}) do
+                local sql = ('SELECT %s, typeof(%s);'):format(expr, expr)
+                local res, err = box.execute(sql)
+                t.assert_equals(err, nil, sql)
+                t.assert_equals(res.metadata[1].type, 'any', sql)
+                local v = res.rows[1][1]
+                t.assert_equals(v ~= box.NULL and tostring(v) or nil, c[4],
+                                sql)
+                t.assert_equals(res.rows[1][2], c[4] and 'json' or 'NULL', sql)
+            end
+        end
+
+        -- JSON that a stored container or a parameter holds.
+        box.execute([[CREATE TABLE t (id INT PRIMARY KEY, a ARRAY, m MAP,
+                                      v ANY)]])
+        box.execute([=[INSERT INTO t VALUES
+            (1, [CAST([1, 2] AS JSON)], {'k': CAST({'b': 3} AS JSON)},
+             [0, CAST([4] AS JSON)])]=])
+        local res = box.execute([=[SELECT a[1][1], m['k']['b'], v[2][0], a, m
+                                   FROM t]=])
+        local row = res.rows[1]
+        t.assert_equals({tostring(row[1]), tostring(row[2]), tostring(row[3])},
+                        {'2', '3', '4'})
+        -- A Lua table with string keys is bound by name: {name = value}.
+        res = box.execute([=[SELECT :a[1][1], :m['k']['b'];]=],
+                          {{[':a'] = row[4]}, {[':m'] = row[5]}})
+        t.assert_equals({tostring(res.rows[1][1]), tostring(res.rows[1][2])},
+                        {'2', '3'})
+        box.execute([[DROP TABLE t]])
+    end)
+end
+
 --------------------------------------------------------------------------------
 -- json_cast
 --------------------------------------------------------------------------------

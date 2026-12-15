@@ -986,10 +986,11 @@ mem_encode_map(const struct Mem *mems, uint32_t count, uint32_t *size,
  * an array, or a key or bound that is not an index, makes the walk miss: the
  * steps after it do nothing and the result is NULL.
  *
- * Whether the walk follows the rules of JSON is settled by the value it
- * starts from. JSON held by a MAP or an ARRAY is not walked into: a key or a
- * slice of it misses, so [j][1][0] is NULL, while ([j][1])[0] walks a JSON
- * value of its own and is not.
+ * The walk follows the rules of JSON from the step that enters a JSON value,
+ * be it the value the walk starts from or one held by a MAP or an ARRAY, to
+ * its end. So it does not matter whether JSON is taken out in parentheses
+ * first: both [j][1][0] and ([j][1])[0] count from 1 in the array and from 0
+ * in j.
  */
 struct mem_subscript {
 	/**
@@ -1002,7 +1003,7 @@ struct mem_subscript {
 	/** Whether a slice has made a window of data and size. */
 	bool is_window;
 	/**
-	 * Whether the value walked is JSON. Its positions count from 0, and
+	 * Whether the walk has entered JSON. Positions in it count from 0, and
 	 * from the end when negative, and a slice of it is JSON.
 	 */
 	bool is_json;
@@ -1035,7 +1036,7 @@ mem_subscript_slice(struct mem_subscript *s, const struct Mem *lo,
 
 /**
  * Make @a res the value the walk has reached: NULL after a miss, an array of
- * the elements of a window, JSON if the value walked is JSON, and an element
+ * the elements of a window, JSON if the walk has entered JSON, and an element
  * of type ANY otherwise. A window of JSON is JSON, and an ARRAY otherwise.
  *
  * @retval 0 on success.

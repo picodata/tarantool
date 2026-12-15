@@ -3799,22 +3799,37 @@ mem_subscript_create(struct mem_subscript *s, const struct Mem *mem)
 	s->data = mem->z;
 	s->size = 0;
 	s->is_window = false;
-	s->is_json = mem_is_json(mem);
+	s->is_json = false;
+}
+
+/*
+ * Enter the value reached if it is JSON, before a step into it. A MAP and an
+ * ARRAY may hold JSON at any depth, so each step has to look. JSON holds no
+ * other JSON: once its MP_EXT header is stripped, all that is nested in it is
+ * plain msgpack, so the walk never leaves it.
+ */
+static void
+mem_subscript_enter_json(struct mem_subscript *s)
+{
 	/*
-	 * Strip the MP_EXT header once: the inner value and everything nested
-	 * in it is plain msgpack, so the walk is shared with MAP/ARRAY.
+	 * A step into a window is a step into the array it was cut from, while
+	 * data is at its first element, or past the last one if it is empty.
 	 */
-	if (s->is_json) {
-		const char *data = s->data;
-		uint32_t inner_len;
-		s->data = mp_decode_json(&data, &inner_len);
-		assert(s->data != NULL);
-	}
+	if (s->data == NULL || s->is_json || s->is_window)
+		return;
+	const char *data = s->data;
+	uint32_t inner_len;
+	const char *inner = mp_decode_json(&data, &inner_len);
+	if (inner == NULL)
+		return;
+	s->data = inner;
+	s->is_json = true;
 }
 
 int
 mem_subscript_key(struct mem_subscript *s, const struct Mem *key)
 {
+	mem_subscript_enter_json(s);
 	if (s->data == NULL)
 		return 0;
 	/* A key of a window only skips elements and leaves the window. */
@@ -3832,6 +3847,7 @@ void
 mem_subscript_slice(struct mem_subscript *s, const struct Mem *lo,
 		    const struct Mem *hi)
 {
+	mem_subscript_enter_json(s);
 	if (s->data == NULL)
 		return;
 	/* A slice of a window narrows it. */
