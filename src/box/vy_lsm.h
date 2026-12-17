@@ -256,19 +256,6 @@ struct vy_lsm {
 	 * to a primary index.
 	 */
 	struct key_def *pk_in_cmp_def;
-	/**
-	 * Tuple format for tuples of this LSM tree created when
-	 * reading pages from disk.
-	 * Is distinct from mem_format only for secondary keys,
-	 * whose tuples have MP_NIL in all "gap" positions between
-	 * positions of the secondary and primary key fields.
-	 * These gaps are necessary to make such tuples comparable
-	 * with tuples from vy_mem, while using the same cmp_def.
-	 * Since upserts are never present in secondary keys, is
-	 * used only for REPLACE and DELETE
-	 * tuples.
-	 */
-	struct tuple_format *disk_format;
 	/** Tuple format of the space this LSM tree belongs to. */
 	struct tuple_format *mem_format;
 	/**
@@ -466,6 +453,21 @@ vy_lsm_new(struct vy_lsm_env *lsm_env, struct vy_cache_env *cache_env,
 /** Free an LSM tree object. */
 void
 vy_lsm_delete(struct vy_lsm *lsm);
+
+/**
+ * Return the format of statements decoded from the LSM tree's runs
+ * for readers: returned to the user, cached and held by transactions
+ * as old tuples.
+ * @retval vy_lsm::mem_format for a primary index, whose runs store
+ *         tuples.
+ * @retval the key format for a secondary index, whose runs store
+ *         extended keys (secondary and primary key parts).
+ */
+static inline struct tuple_format *
+vy_lsm_disk_format(struct vy_lsm *lsm)
+{
+	return lsm->index_id == 0 ? lsm->mem_format : lsm->env->key_format;
+}
 
 /**
  * Return true if the LSM tree has no statements, neither on disk

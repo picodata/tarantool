@@ -1248,7 +1248,6 @@ vinyl_space_swap_index(struct space *old_space, struct space *new_space,
 
 	SWAP(old_lsm, new_lsm);
 	SWAP(old_lsm->mem_format, new_lsm->mem_format);
-	SWAP(old_lsm->disk_format, new_lsm->disk_format);
 
 	/* Update pointer to the primary key. */
 	vy_lsm_update_pk(old_lsm, vy_lsm(old_space->index_map[0]));

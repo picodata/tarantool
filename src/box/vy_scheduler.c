@@ -1807,7 +1807,7 @@ vy_task_compaction_new(struct vy_scheduler *scheduler, struct vy_worker *worker,
 	for (int i = 0; i < plan->count; i++) {
 		slice = plan->slices[i];
 		if (vy_write_iterator_new_slice(wi, slice,
-						lsm->disk_format) != 0)
+						vy_lsm_disk_format(lsm)) != 0)
 			goto err_wi_sub;
 		new_run->dump_lsn = MAX(new_run->dump_lsn,
 					slice->run->dump_lsn);
