@@ -13,7 +13,7 @@
 #include "small/region.h"
 
 enum {
-	PROC_NAME_MAX = 64,
+	PROC_NAME_MAX = 256,
 };
 
 /* Procedure name hash table entry. */

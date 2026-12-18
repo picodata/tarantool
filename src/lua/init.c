@@ -643,11 +643,11 @@ skip:		base = (base == -1 ? 10 : base);
 static void
 fiber_backtracer(void *(*frame_writer)(int frame_no, void *addr))
 {
-	struct backtrace bt = {};
-	int frame_no;
+	struct backtrace_frame frames[BACKTRACE_FRAME_COUNT_DEFAULT];
+	struct backtrace bt = BACKTRACE_INITIALIZER(frames);
 	const struct fiber *cur = fiber_self();
 	backtrace_collect(&bt, cur, 0);
-	for (frame_no = 0; frame_no < bt.frame_count; ++frame_no) {
+	for (uint32_t frame_no = 0; frame_no < bt.frame_count; ++frame_no) {
 		frame_writer(frame_no, bt.frames[frame_no].ip);
 	}
 }
@@ -723,7 +723,8 @@ static int
 tarantool_panic_handler(lua_State *L) {
 	const char *problem = lua_tostring(L, -1);
 #ifdef ENABLE_BACKTRACE
-	struct backtrace bt;
+	struct backtrace_frame frames[BACKTRACE_FRAME_COUNT_DEFAULT];
+	struct backtrace bt = BACKTRACE_INITIALIZER(frames);
 	backtrace_collect(&bt, fiber(), 1);
 	backtrace_print(&bt, STDERR_FILENO);
 #endif /* ENABLE_BACKTRACE */

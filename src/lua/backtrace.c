@@ -130,7 +130,8 @@ backtrace_lua_collect(struct backtrace_lua *bt_lua, struct fiber *fiber,
 	/* The user should not see the frame of `backtrace_collect`. */
 	++skip_frames;
 
-	struct backtrace core_bt;
+	struct backtrace_frame frames[BACKTRACE_FRAME_COUNT_DEFAULT];
+	struct backtrace core_bt = BACKTRACE_INITIALIZER(frames);
 	backtrace_collect(&core_bt, fiber, skip_frames);
 	bt_lua->frame_count = 0;
 	int lua_stack_depth = 0;

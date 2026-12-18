@@ -119,6 +119,11 @@ struct crash_info {
 	int sicode;
 #ifdef ENABLE_BACKTRACE
 	/**
+	 * Stack pointer of the code that received the signal, 0 if it is not
+	 * found.
+	 */
+	char *sp;
+	/**
 	 * 1K of memory should be enough to keep the backtrace.
 	 * In worst case it gonna be simply trimmed.
 	 */

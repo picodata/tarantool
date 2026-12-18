@@ -1297,7 +1297,7 @@ fiber_on_gc_truncate(struct region *region, size_t used, void *opaque)
 
 	assert(used >= fiber->gc_initial_size);
 	if (used == fiber->gc_initial_size)
-		fiber->first_alloc_bt->frame_count = 0;
+		backtrace_reset(fiber->first_alloc_bt);
 }
 #endif /* ENABLE_BACKTRACE */
 
@@ -1917,6 +1917,13 @@ fiber_gc_checker_init(struct fiber *fiber)
 	fiber->first_alloc_bt =
 		xregion_alloc_object(&fiber->gc,
 				     typeof(*fiber->first_alloc_bt));
+	*fiber->first_alloc_bt = (struct backtrace){
+		.hard_limit = BACKTRACE_FRAME_COUNT_DEFAULT,
+		.frame_capacity = BACKTRACE_FRAME_COUNT_DEFAULT,
+		.frames = xregion_alloc_array(&fiber->gc,
+					  struct backtrace_frame,
+					  BACKTRACE_FRAME_COUNT_DEFAULT),
+	};
 	fiber->gc_initial_size = region_used(&fiber->gc);
 	region_set_callbacks(&fiber->gc,
 			     fiber_on_gc_alloc, fiber_on_gc_truncate,

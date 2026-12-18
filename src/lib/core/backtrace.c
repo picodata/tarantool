@@ -20,19 +20,40 @@
 #include "cxx_abi.h"
 #include "proc_name_cache.h"
 
-#ifdef __APPLE__
 /*
- * Append frame to backtrace.
+ * Returns the depth limit of the backtrace: the maximum of `hard_limit` and
+ * `frame_capacity`.
  */
-static void
+static uint32_t
+backtrace_limit(const struct backtrace *bt)
+{
+	uint32_t limit = bt->hard_limit ?: BACKTRACE_FRAME_COUNT_MAX;
+	return MAX(limit, bt->frame_capacity);
+}
+
+/*
+ * Append frame to backtrace: store it if the array is not full, or only
+ * count it. Returns false if the stack continues past the depth limit.
+ */
+static bool
 append_frame(struct backtrace *bt, void *ip)
 {
-	if (bt->frame_count < BACKTRACE_FRAME_COUNT_MAX) {
+	uint32_t total = bt->frame_count + bt->omitted_frame_count;
+	if (bt->frame_count < bt->frame_capacity) {
 		struct backtrace_frame *frame = &bt->frames[bt->frame_count++];
 		frame->ip = ip;
+		return true;
 	}
+	++bt->omitted_frame_count;
+	return total < backtrace_limit(bt);
 }
-#endif /* __APPLE__ */
+
+void
+backtrace_reset(struct backtrace *bt)
+{
+	bt->frame_count = 0;
+	bt->omitted_frame_count = 0;
+}
 
 /*
  * Collect backtrace from current stack.
@@ -46,6 +67,7 @@ __attribute__ ((__force_align_arg_pointer__))
 static NOINLINE void *
 collect_current_stack(struct backtrace *bt, void *stack)
 {
+	backtrace_reset(bt);
 	/*
 	 * `unw_init_local()` also initializes the lookup of the function
 	 * names. `unw_backtrace()` does not do it.
@@ -63,15 +85,22 @@ collect_current_stack(struct backtrace *bt, void *stack)
 		return stack;
 	}
 #ifndef __APPLE__
-	bt->frame_count = unw_backtrace((void **)bt->frames,
-					BACKTRACE_FRAME_COUNT_MAX);
-#else /* __APPLE__ */
 	/*
-	 * Unfortunately, glibc `backtrace` does not work on macOS.
+	 * `unw_backtrace()` is much faster than the loop below, but a full
+	 * array does not show if the stack continues. Thus the array is one
+	 * entry less than the capacity: if it is full, the stack can continue
+	 * past the limit, and the sum of the counts is the limit + 1.
 	 */
-	bt->frame_count = 0;
-	for (unsigned frame_no = 0; frame_no < BACKTRACE_FRAME_COUNT_MAX;
-	     ++frame_no) {
+	if (bt->frame_capacity > 1 &&
+	    backtrace_limit(bt) == bt->frame_capacity) {
+		int size = (int)bt->frame_capacity - 1;
+		int n = unw_backtrace((void **)bt->frames, size);
+		bt->frame_count = n;
+		bt->omitted_frame_count = n < size ? 0 : 2;
+		return stack;
+	}
+#endif /* __APPLE__ */
+	while (true) {
 		unw_word_t ip;
 		rc = unw_get_reg(&unw_cur, UNW_REG_IP, &ip);
 		if (rc != 0) {
@@ -86,7 +115,8 @@ collect_current_stack(struct backtrace *bt, void *stack)
 		 */
 		ip &= 0x7fffffffffffull;
 #endif /* __aarch64__ */
-		append_frame(bt, (void *)ip);
+		if (!append_frame(bt, (void *)ip))
+			break;
 		rc = unw_step(&unw_cur);
 		if (rc <= 0) {
 			if (rc < 0)
@@ -95,8 +125,26 @@ collect_current_stack(struct backtrace *bt, void *stack)
 			break;
 		}
 	}
-#endif /* __APPLE__ */
 	return stack;
+}
+
+/*
+ * Remove the top `skip_frames` frames of the backtrace. If the stack
+ * continues past the depth limit, the removed frames are counted as omitted:
+ * then the sum of the counts stays more than the limit, and the report shows
+ * it.
+ */
+static void
+remove_top_frames(struct backtrace *bt, int skip_frames)
+{
+	uint32_t removed = MIN((uint32_t)skip_frames, bt->frame_count);
+	uint32_t total = bt->frame_count + bt->omitted_frame_count;
+
+	bt->frame_count -= removed;
+	memmove(bt->frames, bt->frames + removed,
+		sizeof(bt->frames[0]) * bt->frame_count);
+	if (total > backtrace_limit(bt))
+		bt->omitted_frame_count += removed;
 }
 
 /*
@@ -123,7 +171,7 @@ backtrace_collect(struct backtrace *bt, const struct fiber *fiber,
 		 * in turn, this means that its stack was never set up —
 		 * hence, we cannot collect its backtrace.
 		 */
-		bt->frame_count = 0;
+		backtrace_reset(bt);
 		return;
 	}
 	/*
@@ -245,9 +293,7 @@ __asm__ volatile(
 	  "s31", "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7");
 #endif /* __x86_64__ */
 skip_frames:
-	bt->frame_count -= MIN(skip_frames, bt->frame_count);
-	memmove(bt->frames, bt->frames + skip_frames,
-		sizeof(bt->frames[0]) * bt->frame_count);
+	remove_top_frames(bt, skip_frames);
 }
 
 const char *
@@ -293,6 +339,14 @@ backtrace_frame_resolve(const struct backtrace_frame *frame,
 int
 backtrace_snprint(char *buf, int buf_len, const struct backtrace *bt)
 {
+	/*
+	 * Keep OMITTED_FRAMES_STR_SIZE bytes in the reserve for the message
+	 * about the omitted frames, if the buffer is large enough for it.
+	 */
+	int reserve = buf_len > OMITTED_FRAMES_STR_SIZE ?
+		      OMITTED_FRAMES_STR_SIZE : 0;
+	buf_len = MAX(buf_len - reserve, 0);
+
 	int frame_no = 1;
 	int total = 0;
 	for (const struct backtrace_frame *frame = bt->frames;
@@ -300,9 +354,50 @@ backtrace_snprint(char *buf, int buf_len, const struct backtrace *bt)
 		uintptr_t offset = 0;
 		const char *proc_name = backtrace_frame_resolve(frame, &offset);
 		proc_name = proc_name != NULL ? proc_name : "??";
-		SNPRINT(total, snprintf, buf, buf_len, C_FRAME_STR_FMT "\n",
-			frame_no, frame->ip, proc_name, offset);
+
+		char tmp_buf[512];
+		int n = snprintf(tmp_buf, sizeof(tmp_buf), C_FRAME_STR_FMT
+				  "\n", frame_no, frame->ip, proc_name, offset);
+		if (n < 0)
+			return -1;
+		if (n >= (int)sizeof(tmp_buf)) {
+			/* The name is too long: the end of the line is lost. */
+			tmp_buf[sizeof(tmp_buf) - 1] = '\n';
+		}
+
+		int frame_len = MIN(n, (int)sizeof(tmp_buf));
+		if (frame_len >= buf_len) {
+			break;
+		}
+
+		memcpy(buf, tmp_buf, frame_len);
+		buf_len -= frame_len;
+		buf += frame_len;
+		total += frame_len;
 	}
+
+	int written_frames = frame_no - 1;
+	/* All the counted frames: stored and omitted. */
+	uint32_t total_frames = bt->frame_count + bt->omitted_frame_count;
+	/* The frames that are not printed. */
+	uint32_t trimmed_frames = total_frames - written_frames;
+	if (trimmed_frames > 0) {
+		int capacity = buf_len + reserve;
+		/* The stack is deeper than the limit: a lower bound. */
+		const char *fmt =
+			total_frames > backtrace_limit(bt) ?
+			OMITTED_FRAMES_CUT_STR_FMT "\n" :
+			OMITTED_FRAMES_STR_FMT "\n";
+		int n = snprintf(buf, MIN(capacity, OMITTED_FRAMES_STR_SIZE),
+				 fmt, (int)trimmed_frames);
+		if (n < 0) {
+			return -1;
+		}
+		total += n;
+	} else if (buf_len > 0) {
+		*buf = '\0';
+	}
+
 	return total;
 }
 
@@ -320,8 +415,28 @@ backtrace_print(const struct backtrace *bt, int fd)
 		if (chars_written < 0) {
 			say_debug("unwinding error: dprintf failed: %s",
 				  tt_strerror(errno));
-			break;
+			return;
 		}
 	}
+
+	if (bt->omitted_frame_count == 0)
+		return;
+	/* The stack is deeper than the limit: a lower bound. */
+	const char *fmt =
+		bt->frame_count + bt->omitted_frame_count >
+			backtrace_limit(bt) ?
+		OMITTED_FRAMES_CUT_STR_FMT "\n" : OMITTED_FRAMES_STR_FMT "\n";
+	char line[OMITTED_FRAMES_STR_SIZE];
+	int chars_written = snprintf(line, sizeof(line), fmt,
+				     bt->omitted_frame_count);
+	if (chars_written < 0 || chars_written >= (int)sizeof(line)) {
+		say_debug("unwinding error: cannot print the number of the "
+			  "omitted frames");
+		return;
+	}
+	chars_written = dprintf(fd, "%s", line);
+	if (chars_written < 0)
+		say_debug("unwinding error: dprintf failed: %s",
+			  tt_strerror(errno));
 }
 #endif /* ENABLE_BACKTRACE */

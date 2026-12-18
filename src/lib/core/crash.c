@@ -12,9 +12,41 @@
 
 #include "trivia/util.h"
 
+#ifdef ENABLE_BACKTRACE
+#include <libunwind.h>
+#endif /* ENABLE_BACKTRACE */
+
 #include "core/backtrace.h"
 #include "crash.h"
 #include "say.h"
+#include "fiber.h"
+
+#ifdef ENABLE_BACKTRACE
+/*
+ * Stack pointer of the code that received the signal: the handler runs on
+ * the alternative signal stack. 0 if libunwind does not find the signal
+ * frame.
+ */
+static char *
+crash_signal_sp(void)
+{
+	unw_context_t context;
+	unw_cursor_t cursor;
+	if (unw_getcontext(&context) != 0)
+		return 0;
+	if (unw_init_local(&cursor, &context) != 0)
+		return 0;
+	while (unw_step(&cursor) > 0) {
+		if (!unw_is_signal_frame(&cursor))
+			continue;
+		unw_word_t sp = 0;
+		if (unw_get_reg(&cursor, UNW_REG_SP, &sp) != 0)
+			return 0;
+		return (char *)sp;
+	}
+	return 0;
+}
+#endif /* ENABLE_BACKTRACE */
 
 #ifndef PICODATA_BUG_REPORT_INFO
 #define PICODATA_BUG_REPORT_INFO "support@picodata.io"
@@ -45,7 +77,11 @@ crash_collect(int signo, siginfo_t *siginfo, void *ucontext)
 	cinfo->siginfo_addr = siginfo;
 
 #ifdef ENABLE_BACKTRACE
-	struct backtrace bt;
+	cinfo->sp = crash_signal_sp();
+	struct backtrace_frame frames[BACKTRACE_FRAME_COUNT_DEFAULT];
+	struct backtrace bt = BACKTRACE_INITIALIZER(frames);
+	/* 0 is the default limit: count the frames past the array. */
+	bt.hard_limit = 0;
 	backtrace_collect(&bt, NULL, 1);
 	backtrace_snprint(cinfo->backtrace_buf,
 			  sizeof(cinfo->backtrace_buf), &bt);
@@ -73,6 +109,25 @@ void
 crash_report_stderr(struct crash_info *cinfo)
 {
 	const char *signal_code_repr = NULL;
+
+	/*
+	 * Read the cord of the thread directly: `fiber_self()` allocates,
+	 * and this is a signal handler.
+	 */
+	const struct cord *thread_cord = cord_ptr;
+	const struct fiber *fiber =
+		thread_cord != NULL ? thread_cord->fiber : NULL;
+	/*
+	 * The sched fiber has no own stack: it runs on the stack of the
+	 * thread, and its `stack` is NULL.
+	 */
+	char *fiber_stack_base = NULL;
+	size_t fiber_stack_size = 0;
+	if (fiber != NULL && fiber->stack != NULL) {
+		fiber_stack_size = fiber->stack_size;
+		fiber_stack_base = (char *)fiber->stack +
+				   fiber_stack_size;
+	}
 
 	switch (cinfo->signo) {
 	case SIGILL:
@@ -147,6 +202,32 @@ crash_report_stderr(struct crash_info *cinfo)
 #endif /* HAS_GREG */
 
 	fprintf(stderr, "Current time: %u\n", (unsigned)time(0));
+	/* Print the fiber stack only if the fiber has a stack. */
+	if (fiber_stack_size != 0) {
+		fprintf(stderr, "Stack base: %p\n", fiber_stack_base);
+		fprintf(stderr, "Stack size: %zu\n", fiber_stack_size);
+
+#ifdef ENABLE_BACKTRACE
+		if (cinfo->sp != NULL) {
+			char *stack_end = fiber_stack_base - fiber_stack_size;
+			/*
+			 * The stack pointer is above the base of the stack of
+			 * the current fiber when the signal comes in a fiber
+			 * switch: the new fiber is set as current before its
+			 * stack is in use. Then no part of the stack is used.
+			 *
+			 * The stack pointer is below the end of the stack when
+			 * the fiber uses more stack than it has.
+			 */
+			size_t used = cinfo->sp < fiber_stack_base ?
+				fiber_stack_base - cinfo->sp : 0;
+			bool overflow = cinfo->sp < stack_end;
+			fprintf(stderr, "Stack used: %zu%s\n", used,
+				overflow ? " (overflow)" : "");
+		}
+#endif /* ENABLE_BACKTRACE */
+	}
+
 	fprintf(stderr, "Please file a bug at " PICODATA_BUG_REPORT_INFO "\n");
 
 #ifdef ENABLE_BACKTRACE

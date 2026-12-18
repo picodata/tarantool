@@ -442,10 +442,12 @@ create_unit_test(PREFIX say
                  LIBRARIES core unit
 )
 
-create_unit_test(PREFIX backtrace
-                 SOURCES backtrace.c core_test_utils.c
-                 LIBRARIES core unit
-)
+if(ENABLE_BACKTRACE)
+    create_unit_test(PREFIX backtrace
+                     SOURCES backtrace.c core_test_utils.c
+                     LIBRARIES core unit
+    )
+endif()
 
 set(ITERATOR_TEST_SOURCES
     vy_iterators_helper.c
