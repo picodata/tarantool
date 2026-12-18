@@ -46,14 +46,10 @@ __attribute__ ((__force_align_arg_pointer__))
 static NOINLINE void *
 collect_current_stack(struct backtrace *bt, void *stack)
 {
-#ifndef __APPLE__
-	bt->frame_count = unw_backtrace((void **)bt->frames,
-					BACKTRACE_FRAME_COUNT_MAX);
-#else /* __APPLE__ */
 	/*
-	 * Unfortunately, glibc `backtrace` does not work on macOS.
+	 * `unw_init_local()` also initializes the lookup of the function
+	 * names. `unw_backtrace()` does not do it.
 	 */
-	bt->frame_count = 0;
 	unw_context_t unw_ctx;
 	int rc = unw_getcontext(&unw_ctx);
 	if (rc != 0) {
@@ -66,6 +62,14 @@ collect_current_stack(struct backtrace *bt, void *stack)
 		say_debug("unwinding error: unw_init_local failed");
 		return stack;
 	}
+#ifndef __APPLE__
+	bt->frame_count = unw_backtrace((void **)bt->frames,
+					BACKTRACE_FRAME_COUNT_MAX);
+#else /* __APPLE__ */
+	/*
+	 * Unfortunately, glibc `backtrace` does not work on macOS.
+	 */
+	bt->frame_count = 0;
 	for (unsigned frame_no = 0; frame_no < BACKTRACE_FRAME_COUNT_MAX;
 	     ++frame_no) {
 		unw_word_t ip;
