@@ -853,3 +853,72 @@ _ = s:insert({'02', {cltp = 'BB'}})
 s:drop()
 ---
 ...
+--
+-- Two indexes on the same JSON path: the field is required if one of
+-- them requires it.
+--
+s = box.schema.space.create('test', {engine = engine})
+---
+...
+pk = s:create_index('pk')
+---
+...
+strict = s:create_index('strict', {parts = {{2, 'string', path = 'name'}}, unique = false})
+---
+...
+loose = s:create_index('loose', {parts = {{2, 'string', path = 'name', is_nullable = true}}, unique = false})
+---
+...
+s:insert{1} -- error
+---
+- error: Tuple field [2]["name"] required by space format is missing
+...
+s:insert{2, {name = box.NULL}} -- error
+---
+- error: 'Tuple field [2]["name"] type does not match one required by operation: expected
+    string, got nil'
+...
+s:insert{3, {name = 'a'}}
+---
+- [3, {'name': 'a'}]
+...
+loose:select()
+---
+- - [3, {'name': 'a'}]
+...
+s:drop()
+---
+...
+-- The same with the indexes created in the reverse order.
+s = box.schema.space.create('test', {engine = engine})
+---
+...
+pk = s:create_index('pk')
+---
+...
+loose = s:create_index('loose', {parts = {{2, 'string', path = 'name', is_nullable = true}}, unique = false})
+---
+...
+strict = s:create_index('strict', {parts = {{2, 'string', path = 'name'}}, unique = false})
+---
+...
+s:insert{1} -- error
+---
+- error: Tuple field [2]["name"] required by space format is missing
+...
+s:insert{2, {name = box.NULL}} -- error
+---
+- error: 'Tuple field [2]["name"] type does not match one required by operation: expected
+    string, got nil'
+...
+s:insert{3, {name = 'a'}}
+---
+- [3, {'name': 'a'}]
+...
+loose:select()
+---
+- - [3, {'name': 'a'}]
+...
+s:drop()
+---
+...

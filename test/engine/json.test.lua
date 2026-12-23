@@ -247,3 +247,27 @@ _ = s:create_index('clid', {parts = {{'value.clid', 'str', is_nullable = true}}}
 _ = s:insert({'01', {clid = 'AA', cltp = 20}})
 _ = s:insert({'02', {cltp = 'BB'}})
 s:drop()
+
+--
+-- Two indexes on the same JSON path: the field is required if one of
+-- them requires it.
+--
+s = box.schema.space.create('test', {engine = engine})
+pk = s:create_index('pk')
+strict = s:create_index('strict', {parts = {{2, 'string', path = 'name'}}, unique = false})
+loose = s:create_index('loose', {parts = {{2, 'string', path = 'name', is_nullable = true}}, unique = false})
+s:insert{1} -- error
+s:insert{2, {name = box.NULL}} -- error
+s:insert{3, {name = 'a'}}
+loose:select()
+s:drop()
+-- The same with the indexes created in the reverse order.
+s = box.schema.space.create('test', {engine = engine})
+pk = s:create_index('pk')
+loose = s:create_index('loose', {parts = {{2, 'string', path = 'name', is_nullable = true}}, unique = false})
+strict = s:create_index('strict', {parts = {{2, 'string', path = 'name'}}, unique = false})
+s:insert{1} -- error
+s:insert{2, {name = box.NULL}} -- error
+s:insert{3, {name = 'a'}}
+loose:select()
+s:drop()
