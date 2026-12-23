@@ -271,3 +271,17 @@ s:insert{2, {name = box.NULL}} -- error
 s:insert{3, {name = 'a'}}
 loose:select()
 s:drop()
+
+--
+-- A tuple without a non-nullable field is rejected even if all JSON
+-- paths inside the field are nullable.
+--
+s = box.schema.space.create('test', {engine = engine})
+s:format({{'id', 'unsigned'}, {'data', 'map'}})
+pk = s:create_index('pk')
+sk = s:create_index('sk', {parts = {{2, 'unsigned', path = 'a.b', is_nullable = true}}, unique = false})
+s:insert{1} -- error
+s:insert{2, {c = 1}}
+s:insert{3, {a = {b = 1}}}
+sk:select()
+s:drop()

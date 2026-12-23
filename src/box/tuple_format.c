@@ -666,12 +666,14 @@ tuple_format_create(struct tuple_format *format, struct key_def *const *keys,
 			required_fields = multikey_required_fields;
 		}
 		/*
-		 * Mark all leaf non-nullable fields as required
-		 * by setting the corresponding bit in the bitmap
-		 * of required fields.
+		 * Mark all non-nullable fields as required by setting
+		 * the corresponding bit in the bitmap of required
+		 * fields. Don't skip a field if an index has a JSON
+		 * path inside it: a multikey index on data[*] accepts
+		 * a tuple without `data`, so `data` has to be checked
+		 * on its own.
 		 */
-		if (json_token_is_leaf(&field->token) &&
-		    !tuple_field_is_nullable(field))
+		if (!tuple_field_is_nullable(field))
 			bit_set(required_fields, field->id);
 	}
 	/*
@@ -1469,7 +1471,7 @@ tuple_format_iterator_next(struct tuple_format_iterator *it,
 	if (tuple_field_check_constraint(field, entry->data,
 					 entry->data_end) != 0)
 		return -1;
-	bit_clear(it->multikey_frame != NULL ?
+	bit_clear(field->is_multikey_part ?
 		  it->multikey_required_fields : it->required_fields, field->id);
 	/*
 	 * The required fields of a multikey element are checked when its

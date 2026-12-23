@@ -223,3 +223,22 @@ g.test_rtree_exclude_null_iterators = function(cg)
         s:drop()
     end)
 end
+
+-- A tuple without the field of an RTREE index is rejected even if the
+-- field has a multikey index too.
+g.test_rtree_with_multikey = function(cg)
+    cg.server:exec(function()
+        local s = box.schema.space.create('test')
+        s:create_index('primary')
+        local rt = s:create_index('rtree',
+            {type = 'rtree', unique = false, parts = {2, 'array'}})
+        s:create_index('multikey',
+            {unique = false, parts = {{2, 'unsigned', path = '[*]'}}})
+        t.assert_error_msg_equals(
+            'Tuple field 2 required by space format is missing',
+            s.insert, s, {1})
+        s:insert{2, {10, 20}}
+        t.assert_equals(rt:select({10, 20}), {{2, {10, 20}}})
+        s:drop()
+    end)
+end

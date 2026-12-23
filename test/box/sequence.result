@@ -2106,7 +2106,7 @@ s.index.pk.sequence_path -- .a.b[1]
 ...
 s:replace{} -- error
 ---
-- error: Tuple field [1]["a"]["b"][1] required by space format is missing
+- error: Tuple field 1 (x) required by space format is missing
 ...
 s:replace{{c = {}}} -- error
 ---
