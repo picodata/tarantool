@@ -43,3 +43,27 @@ g.test_tuple_lost_in_unique_nullable_index = function(cg)
                         {{2, 10}, {1, 20}})
     end, {cg.params.engine})
 end
+
+g.test_tuple_lost_in_unique_nullable_index_after_alter = function(cg)
+    cg.server:exec(function(engine)
+        local s = box.schema.space.create('test', {
+            engine = engine,
+            format = {
+                {name = 'a', type = 'unsigned'},
+                {name = 'b', type = 'unsigned', is_nullable = true},
+            },
+        })
+        s:create_index('primary', {parts = {'a'}})
+        s:create_index('secondary', {parts = {'b'}, unique = true})
+        s.index.secondary:rename('sk')
+        s:insert({1, 10})
+        box.atomic(function()
+            s:replace({1, 20})
+            s:insert({2, 10})
+        end)
+        t.assert_equals(s.index.primary:select({}, {fullscan = true}),
+                        {{1, 20}, {2, 10}})
+        t.assert_equals(s.index.sk:select({}, {fullscan = true}),
+                        {{2, 10}, {1, 20}})
+    end, {cg.params.engine})
+end

@@ -996,6 +996,8 @@ vinyl_index_update_def(struct index *index)
 	 */
 	key_def_copy(lsm->key_def, index->def->key_def);
 	key_def_copy(lsm->cmp_def, index->def->cmp_def);
+	/* Compare statements by all parts, see vy_lsm_new(). */
+	lsm->cmp_def->unique_part_count = lsm->cmp_def->part_count;
 }
 
 static bool
