@@ -4338,3 +4338,37 @@ for _, place in ipairs({'same_mem', 'mem_vs_run', 'same_run', 'diff_run'}) do
         t.assert_equals(fails, {}, place .. ' cached a stale value or gap')
     end
 end
+
+-- A dump keeps an UPSERT applied to a DELETE that follows another
+-- DELETE seen by an older read view (gh-14156).
+g.test_dump_keeps_upsert_over_delete = function(cg)
+    cg.server:exec(function()
+        local fiber = require('fiber')
+        local s = box.schema.space.create('test', {engine = 'vinyl'})
+        s:create_index('pk')
+        -- The dump isn't the last level.
+        s:replace{2}
+        box.snapshot()
+        s:delete{1}
+
+        local read, close = fiber.channel(1), fiber.channel(1)
+        local f = fiber.new(function()
+            box.begin()
+            read:put(s:get{1} or 'none')
+            close:get()
+            read:put(s:get{1} or 'none')
+            box.commit()
+        end)
+        f:set_joinable(true)
+        t.assert_equals(read:get(), 'none')
+
+        s:delete{1}
+        s:upsert({1, 1}, {{'=', 2, 2}})
+        box.snapshot()
+        t.assert_equals(s:get{1}, {1, 1})
+
+        close:put(true)
+        t.assert_equals(read:get(), 'none')
+        f:join()
+    end)
+end

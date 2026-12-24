@@ -147,9 +147,10 @@
  *
  * ---------------------------------------------------------------
  * Optimization #4: discard a tautological DELETE statement, i.e.
- * a statement that was not removed from the history because it
- * is referenced by read view, but that is preceeded by another
- * DELETE and hence not needed.
+ * a DELETE that a read view sees while the older read view sees
+ * a DELETE too, so it isn't needed. A read view sees its oldest
+ * statement with the UPSERTs on top applied, so a DELETE with
+ * UPSERTs on top of it doesn't count.
  *
  *                         --------
  *                         SAME KEY

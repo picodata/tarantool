@@ -148,7 +148,7 @@ void
 test_basic(void)
 {
 	header();
-	plan(61);
+	plan(64);
 {
 /*
  * STATEMENT: REPL REPL REPL  DEL  REPL  REPL  REPL  REPL  REPL  REPL
@@ -431,6 +431,33 @@ test_basic(void)
 	};
 	const struct vy_stmt_template expected[] = { content[3], content[1] };
 	const int vlsns[] = {5, 11};
+	compare_write_iterator_results(content, lengthof(content),
+				       expected, lengthof(expected), NULL, 0,
+				       vlsns, lengthof(vlsns), true, false);
+}
+
+/*
+ * STATEMENT: DEL  DEL  UPS
+ * LSN:        4    5    6
+ * READ VIEW:  *
+ *            \__/\________/
+ *            merge  merge
+ *
+ * is_last_level = false
+ *
+ * Check that a tautological DELETE isn't skipped if UPSERTs follow it:
+ * they apply to it.
+ */
+{
+	const struct vy_stmt_template content[] = {
+		STMT_TEMPLATE(4, DELETE, 1),
+		STMT_TEMPLATE(5, DELETE, 1),
+		STMT_TEMPLATE(6, UPSERT, 1, 7),
+	};
+	const struct vy_stmt_template expected[] = {
+		STMT_TEMPLATE(6, REPLACE, 1, 7), content[0],
+	};
+	const int vlsns[] = {4};
 	compare_write_iterator_results(content, lengthof(content),
 				       expected, lengthof(expected), NULL, 0,
 				       vlsns, lengthof(vlsns), true, false);

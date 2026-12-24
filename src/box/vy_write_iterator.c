@@ -855,25 +855,6 @@ vy_read_view_merge(struct vy_write_iterator *stream, struct vy_entry prev,
 	assert(rv->entry.stmt == NULL);
 	assert(rv->history != NULL);
 	struct vy_write_history *h = rv->history;
-	/*
-	 * Optimization 4: discard a DELETE statement referenced
-	 * by a read view if it is preceded by another DELETE for
-	 * the same key unless the latter is marked as SKIP READ
-	 * (i.e. it's a deferred DELETE). Deferred DELETEs are
-	 * dumped out of order so there may be a statement with
-	 * the LSN lying between the two DELETEs in an older source
-	 * not included into this compaction task. If we discarded
-	 * the newer DELETE, we wouldn't purge this statement on
-	 * major compaction.
-	 */
-	if (prev.stmt != NULL &&
-	    vy_stmt_type(prev.stmt) == IPROTO_DELETE &&
-	    (vy_stmt_flags(prev.stmt) & VY_STMT_SKIP_READ) == 0 &&
-	    vy_stmt_type(h->entry.stmt) == IPROTO_DELETE) {
-		vy_write_history_destroy(h);
-		rv->history = NULL;
-		return 0;
-	}
 #ifndef NDEBUG
 	struct errinj *inj =
 		errinj(ERRINJ_VY_READ_VIEW_MERGE_FAIL, ERRINJ_BOOL);
@@ -931,6 +912,24 @@ vy_read_view_merge(struct vy_write_iterator *stream, struct vy_entry prev,
 	rv->history = NULL;
 	result->entry = vy_entry_none();
 	assert(result->next == NULL);
+	/*
+	 * Optimization 4: discard the DELETE the read view sees if
+	 * the older read view sees a DELETE too, unless the latter
+	 * is marked as SKIP READ (i.e. it's a deferred DELETE).
+	 * Deferred DELETEs are dumped out of order so there may be
+	 * a statement with the LSN lying between the two DELETEs in
+	 * an older source not included into this compaction task.
+	 * If we discarded the newer DELETE, we wouldn't purge this
+	 * statement on major compaction.
+	 */
+	if (prev.stmt != NULL &&
+	    vy_stmt_type(prev.stmt) == IPROTO_DELETE &&
+	    (vy_stmt_flags(prev.stmt) & VY_STMT_SKIP_READ) == 0 &&
+	    vy_stmt_type(rv->entry.stmt) == IPROTO_DELETE) {
+		vy_stmt_unref_if_possible(rv->entry.stmt);
+		rv->entry = vy_entry_none();
+		return 0;
+	}
 	/*
 	 * The write iterator generates deferred DELETEs for all
 	 * VY_STMT_DEFERRED_DELETE statements, except, may be,
