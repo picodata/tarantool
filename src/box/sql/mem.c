@@ -3621,6 +3621,24 @@ mp_elements_getitem(const char **data, uint32_t size, const struct Mem *key,
 		mp_next(data);
 }
 
+/*
+ * Check that a key of a lookup in JSON is an integer or a string: only they
+ * are an index of a JSON array and the name of a member of a JSON object. A
+ * key of a metatype is not accepted, as in mem_encode_map(): its SQL type is
+ * not integer or string. Set a diag message when the key has another type.
+ */
+static int
+mem_check_subscript_key(const struct Mem *key)
+{
+	if (!mem_is_metatype(key) &&
+	    (mem_is_str(key) || mem_is_uint(key) || mem_is_nint(key)))
+		return 0;
+	diag_set(ClientError, ER_SQL_EXECUTE, tt_sprintf(
+		"a key must be an integer or a string, but it is %s",
+		mem_type_to_str(key)));
+	return -1;
+}
+
 /* Locate an element in a MAP or ARRAY using the given key.*/
 static int
 mp_getitem(const char **data, const struct Mem *key)
@@ -3672,8 +3690,6 @@ mp_json_getitem(const char **data, const struct Mem *key)
 		const char *kstr;
 		uint32_t klen;
 		char buf[24];
-		struct Mem tmp;
-		mem_create(&tmp);
 		if (mem_is_str(key)) {
 			kstr = key->z;
 			klen = key->n;
@@ -3681,19 +3697,11 @@ mp_json_getitem(const char **data, const struct Mem *key)
 			klen = snprintf(buf, sizeof(buf), "%llu",
 					(unsigned long long)key->u.u);
 			kstr = buf;
-		} else if (mem_is_nint(key)) {
+		} else {
+			assert(mem_is_nint(key));
 			klen = snprintf(buf, sizeof(buf), "%lld",
 					(long long)key->u.i);
 			kstr = buf;
-		} else {
-			mem_copy_as_ephemeral(&tmp, key);
-			if (mem_to_str(&tmp) != 0) {
-				mem_destroy(&tmp);
-				*data = NULL;
-				return 0;
-			}
-			kstr = tmp.z;
-			klen = tmp.n;
 		}
 		uint32_t size = mp_decode_map(data);
 		for (uint32_t i = 0; i < size; ++i) {
@@ -3703,13 +3711,10 @@ mp_json_getitem(const char **data, const struct Mem *key)
 			/* Keys ascend by length, so this settles a miss. */
 			if (mlen > klen)
 				break;
-			if (mlen == klen && memcmp(mkey, kstr, klen) == 0) {
-				mem_destroy(&tmp);
+			if (mlen == klen && memcmp(mkey, kstr, klen) == 0)
 				return 0;
-			}
 			mp_next(data);
 		}
-		mem_destroy(&tmp);
 		*data = NULL;
 		return 0;
 	}
@@ -3829,7 +3834,21 @@ mem_subscript_enter_json(struct mem_subscript *s)
 int
 mem_subscript_key(struct mem_subscript *s, const struct Mem *key)
 {
+	/* Enter JSON before the NULL check: the next steps check their keys. */
 	mem_subscript_enter_json(s);
+	/* A NULL key gives NULL, as a NULL operand does. */
+	if (mem_is_null(key)) {
+		s->data = NULL;
+		return 0;
+	}
+	/*
+	 * Only a lookup in JSON checks the type of the key. It is checked in
+	 * each step of the chain, also when the step before gave NULL or a
+	 * scalar. A plain array gives NULL for a key that is not an index,
+	 * and a plain map accepts a key of any type.
+	 */
+	if (s->is_json && mem_check_subscript_key(key) != 0)
+		return -1;
 	if (s->data == NULL)
 		return 0;
 	/* A key of a window only skips elements and leaves the window. */

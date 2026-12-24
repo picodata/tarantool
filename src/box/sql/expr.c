@@ -4658,6 +4658,41 @@ sqlExprCodeTarget(Parse * pParse, Expr * pExpr, int target)
 }
 
 /*
+ * Tell the walker that the expression holds the operator [], and stop the
+ * walk.
+ */
+static int
+exprNodeHasGetitem(Walker *pWalker, Expr *pExpr)
+{
+	if (pExpr->op == TK_GETITEM) {
+		pWalker->eCode = 1;
+		return WRC_Abort;
+	}
+	return WRC_Continue;
+}
+
+/*
+ * Whether the expression holds the operator [] in any of its parts. Such an
+ * expression is not moved to the start of the program, see sqlExprCodeTemp():
+ * a key of a wrong type is an error when the lookup runs, and the lookup must
+ * run only where the expression tree has it. In a branch of CASE that the
+ * condition does not select, it must not run.
+ */
+static bool
+exprHasGetitem(Expr *p)
+{
+	Walker w;
+	w.eCode = 0;
+	w.xExprCallback = exprNodeHasGetitem;
+	w.xSelectCallback = selectNodeIsConstant;
+#ifdef SQL_DEBUG
+	w.xSelectCallback2 = sqlSelectWalkAssert2;
+#endif
+	sqlWalkExpr(&w, p);
+	return w.eCode != 0;
+}
+
+/*
  * Factor out the code of the given expression to initialization time.
  */
 void
@@ -4694,9 +4729,8 @@ int
 sqlExprCodeTemp(Parse * pParse, Expr * pExpr, int *pReg)
 {
 	int r2;
-	if (ConstFactorOk(pParse)
-	    && pExpr->op != TK_REGISTER && sqlExprIsConstantNotJoin(pExpr)
-	    ) {
+	if (ConstFactorOk(pParse) && pExpr->op != TK_REGISTER &&
+	    sqlExprIsConstantNotJoin(pExpr) && !exprHasGetitem(pExpr)) {
 		ExprList *p = pParse->pConstExpr;
 		int i;
 		*pReg = 0;
@@ -4758,7 +4792,8 @@ sqlExprCode(Parse * pParse, Expr * pExpr, int target)
 void
 sqlExprCodeFactorable(Parse * pParse, Expr * pExpr, int target)
 {
-	if (pParse->okConstFactor && sqlExprIsConstant(pExpr)) {
+	if (pParse->okConstFactor && sqlExprIsConstant(pExpr) &&
+	    !exprHasGetitem(pExpr)) {
 		sqlExprCodeAtInit(pParse, pExpr, target, 0);
 	} else {
 		sqlExprCode(pParse, pExpr, target);
@@ -4836,8 +4871,9 @@ sqlExprCodeExprList(Parse * pParse,	/* Parsing context */
 				sqlVdbeAddOp2(v, copyOp, j + srcReg - 1,
 						  target + i);
 			}
-		} else if ((flags & SQL_ECEL_FACTOR) != 0
-			   && sqlExprIsConstant(pExpr)) {
+		} else if ((flags & SQL_ECEL_FACTOR) != 0 &&
+			   sqlExprIsConstant(pExpr) &&
+			   !exprHasGetitem(pExpr)) {
 			sqlExprCodeAtInit(pParse, pExpr, target + i, 0);
 		} else {
 			int inReg =
