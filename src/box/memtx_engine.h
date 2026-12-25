@@ -320,7 +320,7 @@ memtx_index_def_change_requires_rebuild(struct index *index,
  * to format in which, it should be visible for users.
  */
 int
-memtx_prepare_result_tuple(struct tuple **result);
+memtx_prepare_result_tuple(struct space *space, struct tuple **result);
 
 /**
  * Prepares a tuple retrieved from a consistent index read view to be returned
