@@ -3664,11 +3664,6 @@ box_select(uint32_t space_id, uint32_t index_id,
 		if (rc != 0)
 			break;
 		found++;
-		/*
-		 * Refresh the pointer to the space, because the space struct
-		 * could be freed if the iterator yielded.
-		 */
-		space = iterator_space(it);
 	}
 
 	txn_end_ro_stmt(txn, &svp);
