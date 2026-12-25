@@ -869,3 +869,198 @@ g_refcount.test_dict_vylog_refcount = function(cg)
         s:drop()
     end)
 end
+
+-- ----------------------------------------------------------------
+-- Test: garbage collection removes all runs that use the active
+-- dict. vylog must keep the dict, because the next run refers to it
+-- by its id, otherwise the vylog references a missing dict and can't
+-- be loaded.
+-- ----------------------------------------------------------------
+g.test_dict_vylog_forgotten_while_active = function(cg)
+    cg.server:exec(function()
+        local s = box.schema.space.create('test_forgotten',
+                                          {engine = 'vinyl'})
+        local pk = s:create_index('pk', IDX_OPTS)
+        dump_until_dict(s, pk, 10)
+
+        -- Compaction of deleted rows writes nothing, so no run
+        -- uses the dict any more.
+        for i = 1, ROWS_PER_DUMP do
+            s:delete{i}
+        end
+        box.snapshot()
+        pk:compact()
+        t.helpers.retrying({timeout = 30}, function()
+            t.assert_equals(pk:stat().run_count, 0)
+        end)
+
+        -- Checkpoints without vinyl writes let garbage collection
+        -- forget the runs.
+        local m = box.schema.space.create('test_forgotten_memtx')
+        m:create_index('pk')
+        for i = 1, 3 do
+            m:replace{i}
+            box.snapshot()
+        end
+
+        -- A new run uses the active dict. Rotate the vylog.
+        fill(s, 1, ROWS_PER_DUMP, 'after')
+        box.snapshot()
+        m:replace{4}
+        box.snapshot()
+    end)
+
+    cg.server:restart()
+    init_helpers(cg)
+
+    cg.server:exec(function()
+        t.assert_equals(box.space.test_forgotten:count(), ROWS_PER_DUMP)
+        box.space.test_forgotten:drop()
+        box.space.test_forgotten_memtx:drop()
+    end)
+end
+
+-- ----------------------------------------------------------------
+-- Test: a new run takes the active dict and waits for the vylog lock.
+-- Meanwhile the index stops using the dict, and garbage collection,
+-- which loaded the vylog before that, processes the dropped runs that
+-- use the dict. vylog must keep the dict for the new run.
+-- ----------------------------------------------------------------
+g.after_test('test_dict_vylog_forget_while_run_waits', function(cg)
+    cg.server:exec(function()
+        box.error.injection.set('ERRINJ_VY_GC_DELAY', false)
+        box.error.injection.set('ERRINJ_VY_LOG_FLUSH_DELAY', false)
+    end)
+end)
+
+g.test_dict_vylog_forget_while_run_waits = function(cg)
+    t.tarantool.skip_if_not_debug()
+    cg.server:exec(function()
+        local fiber = require('fiber')
+        local s = box.schema.space.create('test_forget_race',
+                                          {engine = 'vinyl'})
+        local pk = s:create_index('pk', IDX_OPTS)
+        local v = box.schema.space.create('test_forget_race_vinyl',
+                                          {engine = 'vinyl'})
+        local m = box.schema.space.create('test_forget_race_memtx')
+        m:create_index('pk')
+
+        -- A fiber paused by an error injection wakes up every
+        -- millisecond, so its context switch count keeps growing.
+        local function csw(name)
+            for _, f in pairs(fiber.info({backtrace = false})) do
+                if f.name == name then
+                    return f.csw
+                end
+            end
+            t.fail('no fiber ' .. name)
+        end
+        local function wait_paused(name)
+            local start = csw(name)
+            t.helpers.retrying({timeout = 30}, function()
+                t.assert_gt(csw(name), start + 50)
+            end)
+        end
+        local function start_snapshot()
+            local ch = fiber.channel(1)
+            fiber.create(function() ch:put({pcall(box.snapshot)}) end)
+            return ch
+        end
+
+        -- Drop all runs that use the dict.
+        dump_until_dict(s, pk, 10)
+        for i = 1, ROWS_PER_DUMP do
+            s:delete{i}
+        end
+        box.snapshot()
+        pk:compact()
+        t.helpers.retrying({timeout = 30}, function()
+            t.assert_equals(pk:stat().run_count, 0)
+        end)
+
+        -- Garbage collection loads the vylog and pauses before it
+        -- forgets the first dropped run.
+        box.error.injection.set('ERRINJ_VY_GC_DELAY', true)
+        m:replace{1}
+        local gc_snapshot = start_snapshot()
+        wait_paused('gc')
+
+        -- The vylog flusher takes the vylog lock and pauses.
+        box.error.injection.set('ERRINJ_VY_LOG_FLUSH_DELAY', true)
+        v:create_index('pk')
+        wait_paused('vinyl.vylog_flusher')
+
+        -- A dump takes the dict for a new run and waits for the lock.
+        fill(s, 1, ROWS_PER_DUMP, 'after')
+        local dump_snapshot = start_snapshot()
+        fiber.sleep(0.1)
+
+        -- The index stops using the dict. Garbage collection resumes.
+        pk:alter({compression_dict = false})
+        box.error.injection.set('ERRINJ_VY_GC_DELAY', false)
+        t.assert_equals(gc_snapshot:get(30), {true, 'ok'})
+
+        -- The dump writes the new run to the vylog. The checkpoint
+        -- then loads the vylog to rotate it.
+        box.error.injection.set('ERRINJ_VY_LOG_FLUSH_DELAY', false)
+        t.assert_equals(dump_snapshot:get(30), {true, 'ok'})
+    end)
+
+    cg.server:restart()
+    init_helpers(cg)
+
+    cg.server:exec(function()
+        t.assert_equals(box.space.test_forget_race:count(), ROWS_PER_DUMP)
+        box.space.test_forget_race:drop()
+        box.space.test_forget_race_vinyl:drop()
+        box.space.test_forget_race_memtx:drop()
+    end)
+end
+
+-- ----------------------------------------------------------------
+-- Test: vylog has a dict only because garbage collection kept the
+-- run that introduced it. After restart no run uses the dict, so
+-- garbage collection must forget the run, and vylog must drop the
+-- dict.
+-- ----------------------------------------------------------------
+g.test_dict_vylog_forget_after_restart = function(cg)
+    cg.server:exec(function()
+        local s = box.schema.space.create('test_forget_restart',
+                                          {engine = 'vinyl'})
+        local pk = s:create_index('pk', IDX_OPTS)
+        local m = box.schema.space.create('test_forget_restart_memtx')
+        m:create_index('pk')
+
+        -- Drop all runs that use the dict.
+        dump_until_dict(s, pk, 10)
+        for i = 1, ROWS_PER_DUMP do
+            s:delete{i}
+        end
+        box.snapshot()
+        pk:compact()
+        t.helpers.retrying({timeout = 30}, function()
+            t.assert_equals(pk:stat().run_count, 0)
+        end)
+        m:replace{1}
+        box.snapshot()
+    end)
+
+    cg.server:restart()
+
+    cg.server:exec(function()
+        t.assert_equals(box.stat.vinyl().dict.dicts_active, 1,
+                        'dict is in vylog')
+        -- The checkpoint triggers garbage collection.
+        box.space.test_forget_restart_memtx:replace{2}
+        box.snapshot()
+    end)
+
+    cg.server:restart()
+
+    cg.server:exec(function()
+        t.assert_equals(box.stat.vinyl().dict.dicts_active, 0,
+                        'dict is dropped from vylog')
+        box.space.test_forget_restart:drop()
+        box.space.test_forget_restart_memtx:drop()
+    end)
+end

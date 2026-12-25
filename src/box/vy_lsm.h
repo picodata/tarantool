@@ -155,6 +155,14 @@ struct vy_dict *
 vy_lsm_lookup_dict(struct vy_lsm *lsm, int64_t id);
 
 /**
+ * Return true if the LSM tree compresses new runs with the dictionary
+ * with @a dict_id or has a run compressed with it. This includes a run
+ * that took the dictionary but isn't written to vylog yet.
+ */
+bool
+vy_lsm_uses_dict(struct vy_lsm *lsm, int64_t dict_id);
+
+/**
  * Register @a dict in the LSM tree's dict hash and set up the
  * on_drop callback so the dict auto-cleans when the last ref
  * is dropped.
@@ -349,6 +357,11 @@ struct vy_lsm {
 	 * When a run is forgotten (FORGET_RUN), dict_refs on
 	 * the corresponding dict are decremented. A dict with
 	 * zero refs is freed immediately.
+	 *
+	 * Garbage collection doesn't forget the originating run,
+	 * even if it is dropped, while the dict is in use in memory,
+	 * because new runs may refer to the dict by its id, see
+	 * vy_gc_run().
 	 */
 	struct mh_i64ptr_t *dict_hash;
 	/** Number of entries in all ranges. */

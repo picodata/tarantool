@@ -148,6 +148,15 @@ vy_lsm_lookup_dict(struct vy_lsm *lsm, int64_t id)
 	return mh_i64ptr_node(h, k)->val;
 }
 
+bool
+vy_lsm_uses_dict(struct vy_lsm *lsm, int64_t dict_id)
+{
+	/* dict_last may be reset while a new run waits for the log lock. */
+	struct vy_dict *dict = vy_lsm_lookup_dict(lsm, dict_id);
+	/* A dictionary recovered only for dropped runs has no refs. */
+	return dict != NULL && dict->refs > 0;
+}
+
 /**
  * Callback invoked by vy_dict_unref() just before the last
  * reference is dropped. Removes the dict from the LSM tree's

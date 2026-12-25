@@ -3217,6 +3217,28 @@ vinyl_engine_complete_join(struct engine *engine, struct engine_join_ctx *arg)
 /* {{{ Garbage collection */
 
 /**
+ * Return true if the LSM tree with @lsm_info may still write a run that
+ * refers to the dictionary with @dict_id.
+ */
+static bool
+vy_gc_lsm_uses_dict(struct vy_lsm_recovery_info *lsm_info, int64_t dict_id)
+{
+	/* A dropped LSM tree doesn't write new runs. */
+	if (lsm_info->drop_lsn >= 0)
+		return false;
+	struct space *space = space_by_id(lsm_info->space_id);
+	struct index *index = space == NULL ? NULL :
+			      space_index(space, lsm_info->index_id);
+	/*
+	 * The LSM tree is being built or was dropped after @lsm_info
+	 * was loaded, so it may have a run that isn't in the log yet.
+	 */
+	if (index == NULL || vy_lsm(index)->id != lsm_info->id)
+		return true;
+	return vy_lsm_uses_dict(vy_lsm(index), dict_id);
+}
+
+/**
  * Given a record encoding information about a vinyl run, try to
  * delete the corresponding files. On success, write a "forget" record
  * to the log so that all information about the run is deleted on the
@@ -3230,6 +3252,18 @@ vy_gc_run(struct vy_env *env,
 	/* Try to delete files. */
 	if (vy_run_remove_files(env->path, lsm_info->space_id,
 				lsm_info->index_id, run_info->id) != 0)
+		return;
+
+	ERROR_INJECT_YIELD(ERRINJ_VY_GC_DELAY);
+
+	/*
+	 * The log keeps a dictionary while it has a run that uses it.
+	 * Keep the run that introduced the dictionary, so that new runs
+	 * can refer to the dictionary. A later garbage collection
+	 * forgets the run once the dictionary isn't used.
+	 */
+	if (run_info->id == run_info->dict_id &&
+	    vy_gc_lsm_uses_dict(lsm_info, run_info->dict_id))
 		return;
 
 	/* Forget the run on success. */
