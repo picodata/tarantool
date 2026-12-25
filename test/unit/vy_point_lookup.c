@@ -9,10 +9,21 @@
 #include "vy_iterators_helper.h"
 #include "vy_write_iterator.h"
 #include "identifier.h"
+#include "space_cache.h"
 
 uint64_t schema_version;
 uint32_t space_cache_version;
-struct space *space_by_id(uint32_t id) { return NULL; }
+struct space *space_cache_last;
+
+extern inline struct space *
+space_by_id(uint32_t id);
+
+struct space *
+space_by_id_slow(uint32_t id)
+{
+	return NULL;
+}
+
 struct vy_lsm *vy_lsm(struct index *index) { return NULL; }
 void index_delete(struct index *index) { unreachable(); }
 

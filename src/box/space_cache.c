@@ -22,6 +22,11 @@ static struct mh_strnptr_t *spaces_by_name;
  */
 uint32_t space_cache_version;
 
+struct space *space_cache_last;
+
+extern inline struct space *
+space_by_id(uint32_t id);
+
 const char *space_cache_holder_type_strs[SPACE_HOLDER_MAX] = {
 	"foreign key",
 };
@@ -50,14 +55,14 @@ space_cache_destroy(void)
 	mh_strnptr_delete(spaces_by_name);
 }
 
-/** Return space by its number */
 struct space *
-space_by_id(uint32_t id)
+space_by_id_slow(uint32_t id)
 {
 	mh_int_t space = mh_i32ptr_find(spaces, id, NULL);
 	if (space == mh_end(spaces))
 		return NULL;
-	return (struct space *)mh_i32ptr_node(spaces, space)->val;
+	space_cache_last = (struct space *)mh_i32ptr_node(spaces, space)->val;
+	return space_cache_last;
 }
 
 /** Return space by its name */
@@ -205,6 +210,7 @@ space_cache_replace(struct space *old_space, struct space *new_space)
 							 new_space };
 		struct mh_i32ptr_node_t old, *p_old = &old;
 		mh_i32ptr_put(spaces, &node_p, &p_old, NULL);
+		space_cache_last = NULL;
 		struct space *old_space_by_id = p_old != NULL ?
 						(struct space *)p_old->val :
 						NULL;
@@ -247,6 +253,7 @@ space_cache_replace(struct space *old_space, struct space *new_space)
 		assert(old_space_by_id == old_space);
 		(void)old_space_by_id;
 		mh_i32ptr_del(spaces, k, NULL);
+		space_cache_last = NULL;
 		/*
 		 * Delete @old_space from @spaces_by_name cache.
 		 */

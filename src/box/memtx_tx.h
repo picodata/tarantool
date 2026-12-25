@@ -332,9 +332,8 @@ memtx_tx_track_gap(struct txn *txn, struct space *space, struct index *index,
 
 /**
  * memtx_tx_track_gap() for an iterator, which has only the space id. The
- * space is looked up only if MVCC is on: space_by_id() is a hash lookup
- * in another translation unit, and an iterator calls the hook for each
- * tuple.
+ * space is looked up only if MVCC is on, because an iterator calls the
+ * hook for each tuple.
  */
 static inline void
 memtx_tx_track_gap_by_id(struct txn *txn, uint32_t space_id,
@@ -404,9 +403,8 @@ memtx_tx_tuple_clarify(struct txn *txn, struct space *space,
 
 /**
  * memtx_tx_tuple_clarify() for an iterator, which has only the space id.
- * The space is looked up only if MVCC is on: space_by_id() is a hash
- * lookup in another translation unit, and an iterator calls the hook for
- * each tuple.
+ * The space is looked up only if MVCC is on, because an iterator calls
+ * the hook for each tuple.
  */
 static inline struct tuple *
 memtx_tx_tuple_clarify_by_id(struct txn *txn, uint32_t space_id,

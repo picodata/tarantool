@@ -19,6 +19,13 @@ extern "C" {
  */
 extern uint32_t space_cache_version;
 
+/** The last space found by space_by_id(). Reset when the cache is changed. */
+extern struct space *space_cache_last;
+
+/** Slow path of space_by_id(). */
+struct space *
+space_by_id_slow(uint32_t id);
+
 /**
  * Triggers fired after committing a change in space definition.
  * The space is passed to the trigger callback in the event
@@ -86,8 +93,13 @@ space_cache_destroy(void);
  *
  * @return NULL if space not found, otherwise space object.
  */
-struct space *
-space_by_id(uint32_t id);
+inline struct space *
+space_by_id(uint32_t id)
+{
+	if (space_cache_last != NULL && space_cache_last->def->id == id)
+		return space_cache_last;
+	return space_by_id_slow(id);
+}
 
 /**
  * Try to look up a space by space name in the space name cache.
@@ -110,19 +122,10 @@ space_cache_find_next_unused_id(uint32_t cur_id);
 static inline struct space *
 space_cache_find(uint32_t id)
 {
-	static uint32_t prev_space_cache_version;
-	static struct space *space;
-	if (prev_space_cache_version != space_cache_version)
-		space = NULL;
-	if (space && space->def->id == id)
-		return space;
-	space = space_by_id(id);
-	if (space != NULL) {
-		prev_space_cache_version = space_cache_version;
-		return space;
-	}
-	diag_set(ClientError, ER_NO_SUCH_SPACE, int2str(id));
-	return NULL;
+	struct space *space = space_by_id(id);
+	if (space == NULL)
+		diag_set(ClientError, ER_NO_SUCH_SPACE, int2str(id));
+	return space;
 }
 
 /**
