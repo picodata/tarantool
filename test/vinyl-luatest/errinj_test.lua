@@ -41,6 +41,7 @@ g.after_each(function(cg)
     cg.server:exec(function()
         box.error.injection.set('ERRINJ_VY_COMPACTION_DELAY', false)
         box.error.injection.set('ERRINJ_VY_LOG_FLUSH_DELAY', false)
+        box.error.injection.set('ERRINJ_VY_READ_PAGE_DELAY', false)
         box.error.injection.set('ERRINJ_VY_TASK_COMPLETE', false)
         if box.space.test ~= nil then
             box.space.test:drop()
@@ -475,5 +476,52 @@ g.test_partial_compaction_preserves_tombstones = function(cg)
         -- the large run. If the partial compaction had wrongly
         -- dropped the tombstone, key 1 would resurface here.
         t.assert_equals(s:get{1}, nil)
+    end)
+end
+
+-- Check that select() survives a DDL operation that is executed while it
+-- waits for a disk read.
+g.test_ddl_during_select = function(cg)
+    cg.server:exec(function()
+        local fiber = require('fiber')
+
+        local function check(ddl, opts, expected)
+            local s = box.schema.space.create('test', {engine = 'vinyl'})
+            s:create_index('pk')
+            s:create_index('sk', {parts = {2, 'unsigned'}})
+            for i = 1, 10 do
+                s:replace{i, i}
+            end
+            box.snapshot()
+
+            box.error.injection.set('ERRINJ_VY_READ_PAGE_DELAY', true)
+            local f = fiber.new(s.index.sk.select, s.index.sk, {}, opts)
+            f:set_joinable(true)
+            fiber.yield()
+            t.assert_not_equals(f:status(), 'dead')
+            ddl(s)
+            box.error.injection.set('ERRINJ_VY_READ_PAGE_DELAY', false)
+
+            local ok, result = f:join()
+            t.assert(ok, result)
+            t.assert_equals(#result, expected)
+            if box.space[s.id] ~= nil then
+                box.space[s.id]:drop()
+            end
+        end
+
+        -- The index is gone: select() returns the rows read so far.
+        local function drop_index(s) s.index.sk:drop() end
+        local function drop_space(s) s:drop() end
+        local function truncate(s) s:truncate() end
+        for _, ddl in ipairs({drop_index, drop_space, truncate}) do
+            check(ddl, {limit = 5}, 1)
+            check(ddl, {limit = 5, offset = 2}, 0)
+        end
+
+        -- The index is still there: select() returns all the rows.
+        local function rename(s) s:rename('test2') end
+        check(rename, {limit = 5}, 5)
+        check(rename, {limit = 5, offset = 2}, 5)
     end)
 end
