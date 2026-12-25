@@ -293,3 +293,17 @@ box.space.test:drop()
 test_run:cmd("switch default")
 test_run:cmd("stop server test")
 test_run:cmd("cleanup server test")
+
+--
+-- An ALTER of the primary key that leaves a secondary key the same
+-- updates how the secondary index finds the primary key in its keys.
+--
+s = box.schema.space.create('test', {engine = 'vinyl'})
+_ = s:create_index('pk', {parts = {1, 'unsigned'}})
+sk = s:create_index('sk', {parts = {{1, 'unsigned'}, {2, 'unsigned'}}})
+s.index.pk:alter{parts = {2, 'unsigned'}}
+s:insert{1, 10}
+box.snapshot()
+sk:select({}, {fullscan = true})
+sk:get{1, 10}
+s:drop()

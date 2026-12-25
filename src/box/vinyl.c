@@ -1250,6 +1250,13 @@ vinyl_space_swap_index(struct space *old_space, struct space *new_space,
 
 	SWAP(old_lsm, new_lsm);
 	SWAP(old_lsm->mem_format, new_lsm->mem_format);
+	/*
+	 * The primary key may have changed while the secondary key
+	 * stayed the same, so that the index is altered in place.
+	 * The LSM tree created for the new space has pk_in_cmp_def
+	 * for the new primary key.
+	 */
+	SWAP(old_lsm->pk_in_cmp_def, new_lsm->pk_in_cmp_def);
 
 	/* Update pointer to the primary key. */
 	vy_lsm_update_pk(old_lsm, vy_lsm(old_space->index_map[0]));
