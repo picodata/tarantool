@@ -694,6 +694,7 @@ vy_cache_create(struct vy_cache *cache, struct vy_cache_env *env,
 	cache->cmp_def = cmp_def;
 	cache->is_primary = is_primary;
 	cache->version = 1;
+	rlist_create(&cache->builders);
 	vy_cache_env_add_cache(env, cache);
 	cache->tree = xmalloc(sizeof(*cache->tree));
 	vy_cache_tree_create(cache->tree, cmp_def, &env->allocator);
@@ -703,6 +704,11 @@ void
 vy_cache_destroy(struct vy_cache *cache)
 {
 	struct vy_cache_env *env = cache->env;
+	struct vy_cache_builder *builder, *next;
+	rlist_foreach_entry_safe(builder, &cache->builders, in_builders, next) {
+		rlist_del_entry(builder, in_builders);
+		builder->cache = NULL;
+	}
 	vy_cache_env_del_cache(env, cache);
 	if (vy_cache_tree_size(cache->tree) == 0) {
 		vy_cache_tree_destroy(cache->tree);
@@ -1594,6 +1600,7 @@ vy_cache_builder_create(struct vy_cache_builder *builder,
 			struct vy_entry key, struct vy_entry last)
 {
 	builder->cache = cache;
+	rlist_add_entry(&cache->builders, builder, in_builders);
 	builder->order = order;
 	builder->key = key;
 	tuple_ref(key.stmt);
@@ -1690,6 +1697,7 @@ vy_cache_builder_destroy(struct vy_cache_builder *builder)
 	if (builder->end_bound.stmt != NULL)
 		tuple_unref(builder->end_bound.stmt);
 	vy_cache_builder_break_link(builder);
+	rlist_del_entry(builder, in_builders);
 }
 
 /**
@@ -1967,7 +1975,7 @@ vy_cache_builder_break_link(struct vy_cache_builder *builder)
 		return;
 	builder->last = vy_entry_none();
 	builder->last_pos = vy_cache_tree_invalid_iterator();
-	if (!vy_stmt_is_bound(last.stmt)) {
+	if (cache == NULL || !vy_stmt_is_bound(last.stmt)) {
 		tuple_unref(last.stmt);
 		return;
 	}

@@ -400,6 +400,33 @@ test_pending_link(void)
 	check_plan();
 }
 
+/** Check that a builder can be released after its cache is destroyed. */
+static void
+test_builder_outlives_cache(void)
+{
+	header();
+	plan(2);
+	uint32_t fields[] = { 0 };
+	uint32_t types[] = { FIELD_TYPE_UNSIGNED };
+	struct key_def *key_def;
+	struct tuple_format *format;
+	struct vy_cache cache;
+	create_test_cache(fields, types, lengthof(fields), &cache, &key_def,
+			  &format);
+	struct vy_entry key = vy_new_simple_stmt(format, key_def,
+						 &key_template);
+	struct vy_cache_builder builder;
+	vy_cache_builder_create(&builder, &cache, ITER_GE, key,
+				/*last=*/vy_entry_none());
+	ok(vy_cache_tree_size(cache.tree) == 1, "start bound is cached");
+	destroy_test_cache(&cache, key_def, format);
+	ok(builder.cache == NULL, "builder is detached from the cache");
+	vy_cache_builder_destroy(&builder);
+	tuple_unref(key.stmt);
+	footer();
+	check_plan();
+}
+
 static void
 test_drop_drain(void)
 {
@@ -496,11 +523,12 @@ static int
 main_f(va_list ap)
 {
 	(void)ap;
-	plan(4);
+	plan(5);
 
 	test_basic();
 	test_prepared_not_cached();
 	test_pending_link();
+	test_builder_outlives_cache();
 	test_drop_drain();
 
 	ev_break(loop(), EVBREAK_ALL);

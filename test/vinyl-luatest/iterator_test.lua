@@ -455,3 +455,30 @@ g.test_reverse_partial_scan_after_split = function(cg)
         t.assert_equals({prev[1], prev[2]}, {b1, b2 - 1})
     end, {b1, b2})
 end
+
+--
+-- Check that an iterator that was opened but never read can be closed
+-- after a DDL operation dropped or replaced its index.
+--
+g.test_close_iterator_after_ddl = function(cg)
+    cg.server:exec(function()
+        local function check(ddl)
+            local s = box.schema.space.create('test', {engine = 'vinyl'})
+            s:create_index('pk')
+            local sk = s:create_index('sk', {parts = {2, 'unsigned'}})
+            s:replace{1, 1}
+            sk:pairs()
+            ddl(s, sk)
+            -- Close the iterator.
+            collectgarbage()
+            collectgarbage()
+            if box.space.test ~= nil then
+                box.space.test:drop()
+            end
+        end
+        check(function(_, sk) sk:drop() end)
+        check(function(_, sk) sk:alter({parts = {1, 'unsigned'}}) end)
+        check(function(s) s:truncate() end)
+        check(function(s) s:drop() end)
+    end)
+end

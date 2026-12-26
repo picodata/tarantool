@@ -495,6 +495,11 @@ struct vy_cache {
 	 * element.
 	 */
 	struct vy_entry gc_pos;
+	/*
+	 * Builders that populate this cache. A builder may outlive the
+	 * cache: an iterator may be closed after its index is dropped.
+	 */
+	struct rlist builders;
 	/* Cache statistics. */
 	struct vy_cache_stat stat;
 };
@@ -580,8 +585,10 @@ vy_cache_on_rollback(struct vy_cache *cache, struct vy_entry entry);
  * through the vy_cache_builder_* calls and never look inside.
  */
 struct vy_cache_builder {
-	/** The cache being populated. */
+	/** The cache being populated. NULL if it has been destroyed. */
 	struct vy_cache *cache;
+	/** Link in vy_cache::builders. */
+	struct rlist in_builders;
 	/** The key order the points arrive in. */
 	enum iterator_type order;
 	/** The read's search key, referenced. */
@@ -655,7 +662,7 @@ vy_cache_builder_create(struct vy_cache_builder *builder,
 			struct vy_cache *cache, enum iterator_type order,
 			struct vy_entry key, struct vy_entry last);
 
-/** Release the builder. */
+/** Release the builder. The cache may have been destroyed by now. */
 void
 vy_cache_builder_destroy(struct vy_cache_builder *builder);
 
