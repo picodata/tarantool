@@ -2672,6 +2672,8 @@ on_replace_dd_index(struct trigger * /* trigger */, void *event)
 	 */
 	/* Case 1: drop the index, if it is dropped. */
 	if (old_index != NULL && new_tuple == NULL) {
+		alter_space_update_min_field_count(alter, old_space->def,
+						   old_def, NULL);
 		if (alter_space_move_indexes(alter, 0, iid) != 0)
 			return -1;
 		try {

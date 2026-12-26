@@ -821,3 +821,18 @@ sk = s:create_index('sk', {parts = {{2, is_nullable=true}, {3, collation='unicod
 sk.parts
 sk:drop()
 s:drop()
+
+--
+-- Dropping the index that makes a field required updates the other
+-- indexes: a tuple without the field doesn't break a nullable index.
+--
+s = box.schema.space.create('test', {engine = engine})
+pk = s:create_index('pk')
+i1 = s:create_index('i1', {parts = {{2, 'unsigned'}}, unique = false})
+i2 = s:create_index('i2', {parts = {{2, 'unsigned', is_nullable = true}}, unique = false})
+s:replace{1, 8}
+i1:drop()
+s:replace{2}
+s:replace{3}
+i2:select()
+s:drop()
