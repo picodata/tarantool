@@ -888,3 +888,49 @@ s:drop()
 box.schema.func.drop('second_field_module')
  | ---
  | ...
+
+--
+-- Parts of a functional index don't make fields of a tuple required.
+--
+s = box.schema.space.create('withdata', {engine = engine})
+ | ---
+ | ...
+lua_code = [[function(tuple) return {1, 2, 3} end]]
+ | ---
+ | ...
+box.schema.func.create('three_parts', {body = lua_code, is_deterministic = true, is_sandboxed = true})
+ | ---
+ | ...
+pk = s:create_index('pk')
+ | ---
+ | ...
+idx = s:create_index('idx', {unique = false, func = 'three_parts', parts = {{1, 'unsigned'}, {2, 'unsigned'}, {3, 'unsigned'}}})
+ | ---
+ | ...
+sk = s:create_index('sk', {unique = false, parts = {{2, 'unsigned', is_nullable = true}}})
+ | ---
+ | ...
+s:insert({1, 8})
+ | ---
+ | - [1, 8]
+ | ...
+s:insert({2})
+ | ---
+ | - [2]
+ | ...
+s:insert({3})
+ | ---
+ | - [3]
+ | ...
+sk:select()
+ | ---
+ | - - [2]
+ |   - [3]
+ |   - [1, 8]
+ | ...
+s:drop()
+ | ---
+ | ...
+box.schema.func.drop('three_parts')
+ | ---
+ | ...

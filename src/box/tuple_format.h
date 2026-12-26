@@ -453,7 +453,8 @@ tuple_format1_can_store_format2_tuples(struct tuple_format *format1,
 /**
  * Calculate minimal field count of tuples with specified keys and
  * space format.
- * @param keys Array of key definitions of indexes.
+ * @param keys Array of key definitions of indexes. Functional indexes are
+ *  skipped: their parts are fields of the function result, not of a tuple.
  * @param key_count Length of @a keys.
  * @param space_fields Array of fields from a space format.
  * @param space_field_count Length of @a space_fields.
