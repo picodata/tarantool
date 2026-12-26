@@ -1838,6 +1838,35 @@ on_create_space_rollback(struct trigger *trigger, void *event)
 }
 
 /**
+ * Calculate min_field_count of the altered space from the fields of
+ * @a space_def and the indexes of the old space, without @a old_def
+ * and with @a new_def. Either of the two may be NULL.
+ */
+static void
+alter_space_update_min_field_count(struct alter_space *alter,
+				   const struct space_def *space_def,
+				   const struct index_def *old_def,
+				   const struct index_def *new_def)
+{
+	struct space *old_space = alter->old_space;
+	RegionGuard region_guard(&fiber()->gc);
+	struct key_def **keys = xregion_alloc_array(&fiber()->gc,
+						    struct key_def *,
+						    old_space->index_count + 1);
+	uint32_t key_count = 0;
+	for (uint32_t i = 0; i < old_space->index_count; ++i) {
+		struct index_def *def = old_space->index[i]->def;
+		if (def != old_def)
+			keys[key_count++] = def->key_def;
+	}
+	if (new_def != NULL)
+		keys[key_count++] = new_def->key_def;
+	alter->new_min_field_count =
+		tuple_format_min_field_count(keys, key_count, space_def->fields,
+					     space_def->field_count);
+}
+
+/**
  * Create MoveIndex operation for a range of indexes in a space
  * for range [begin, end)
  */
@@ -2472,19 +2501,7 @@ on_replace_dd_space(struct trigger * /* trigger */, void *event)
 		 * these fields become optional - index
 		 * comparators must be updated.
 		 */
-		struct key_def **keys = NULL;
-		RegionGuard region_guard(&fiber()->gc);
-		if (old_space->index_count > 0)
-			keys = xregion_alloc_array(&fiber()->gc,
-						   typeof(keys[0]),
-						   old_space->index_count);
-		for (uint32_t i = 0; i < old_space->index_count; ++i)
-			keys[i] = old_space->index[i]->def->key_def;
-		alter->new_min_field_count =
-			tuple_format_min_field_count(keys,
-						     old_space->index_count,
-						     def->fields,
-						     def->field_count);
+		alter_space_update_min_field_count(alter, def, NULL, NULL);
 		/*
 		 * In the case of space upgrade both old and new tuples will
 		 * be indexed, so new_min_field_count should be the minimal
@@ -2740,29 +2757,8 @@ on_replace_dd_index(struct trigger * /* trigger */, void *event)
 		 * unchanged indexes, NEW definition of an updated
 		 * index and a space format, defined by a user.
 		 */
-		struct key_def **keys;
-		size_t bsize;
-		RegionGuard region_guard(&fiber()->gc);
-		keys = region_alloc_array(&fiber()->gc, typeof(keys[0]),
-					  old_space->index_count, &bsize);
-		if (keys == NULL) {
-			diag_set(OutOfMemory, bsize, "region_alloc_array",
-				 "keys");
-			return -1;
-		}
-		for (uint32_t i = 0, j = 0; i < old_space->index_count; ++i) {
-			struct index_def *d = old_space->index[i]->def;
-			if (d->iid != index_def->iid)
-				keys[j++] = d->key_def;
-			else
-				keys[j++] = index_def->key_def;
-		}
-		struct space_def *def = old_space->def;
-		alter->new_min_field_count =
-			tuple_format_min_field_count(keys,
-						     old_space->index_count,
-						     def->fields,
-						     def->field_count);
+		alter_space_update_min_field_count(alter, old_space->def,
+						   old_def, index_def);
 		index_def_update_optionality(index_def,
 					     alter->new_min_field_count);
 		if (alter_space_move_indexes(alter, 0, iid))
